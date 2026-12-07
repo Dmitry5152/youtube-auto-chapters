@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.1.0
+// @version      1.1.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
 // @downloadURL  https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
 // @grant        none
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 (() => {
   'use strict';
@@ -50,7 +50,7 @@
     #yac-search{box-sizing:border-box;width:100%;padding:7px 9px;margin:8px 0 0;border:1px solid #8886;border-radius:6px;background:transparent;color:inherit;font:inherit}
     #yac-panel [hidden]{display:none!important}
   `;
-  document.head.append(style);
+  function installStyle(){if(!style.isConnected && document.head)document.head.append(style);}
   let id='', chapters=[], signature='', player=null, bar=null, panel=null, markers=null, tip=null, rows=[], active=-2;
   let mouseMove=null,mouseLeave=null;
   const getId=()=>location.pathname==='/watch' ? new URLSearchParams(location.search).get('v') || '' : '';
@@ -63,30 +63,65 @@
     const flexy=document.querySelector('ytd-watch-flexy');
     if (!flexy || flexy.getAttribute('video-id')!==videoId) return '';
     for(const sel of ['#description-inline-expander yt-attributed-string','#description-inline-expander #expanded','#description ytd-text-inline-expander','#description yt-formatted-string']) {
-      const el=flexy.querySelector(sel); if(el?.textContent?.trim()) return el.textContent;
+      const el=flexy.querySelector(sel); if(el?.textContent?.trim()) {const candidates=[el.innerText,el.textContent].filter(Boolean);return candidates.sort((a,b)=>parse(b).length-parse(a).length)[0];}
     }
     return '';
   }
   function indexAt(t) {let lo=0,hi=chapters.length;while(lo<hi){const mid=(lo+hi)>>1;if(chapters[mid].time<=t)lo=mid+1;else hi=mid;}return lo-1;}
-  function seek(t){const v=getVideo();if(!v||ad())return;try{v.currentTime=t;}catch(e){console.warn('[YouTube Auto Chapters]',e);}}
-  function chapterShortcut(e) {
-    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing ||
-        (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft')) return;
-    if (e.composedPath().some(el => el instanceof Element &&
-        (el.isContentEditable || el.matches('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])')))) return;
-    if (!id || getId() !== id || !player?.isConnected || chapters.length < 2 || ad()) return;
-    const v = getVideo();
-    if (!v || !Number.isFinite(v.currentTime) || !Number.isFinite(v.duration)) return;
-    // Capture before YouTube's own key handlers, including in fullscreen.
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    if (e.repeat) return;
-    const i = indexAt(v.currentTime + 0.1);
-    const next = e.key === 'ArrowRight' ? i + 1 : Math.max(0, i - 1);
-    const c = chapters[next];
-    if (c) seek(c.time);
+  const diagnostic=[];
+  function log(message, details={}) {
+    const entry={time:new Date().toISOString(),message,...details};
+    diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
+    console.info('[YouTube Auto Chapters 1.1.1]',message,details);
   }
-  window.addEventListener('keydown', chapterShortcut, true);
+  function seek(t){
+    const v=getVideo();if(!v||ad())return false;
+    try {
+      if(typeof player?.seekTo==='function') player.seekTo(t,true);
+      else v.currentTime=t;
+      return true;
+    } catch(e) {
+      try {v.currentTime=t;return true;}catch(err){log('seek failed',{error:String(err)});return false;}
+    }
+  }
+  const consumedKeys=new Set();
+  function shortcutDirection(e) {
+    if(e.altKey||e.metaKey||e.isComposing)return 0;
+    const k=e.code||e.key;
+    if(e.ctrlKey&&!e.shiftKey&&(k==='ArrowRight'||k==='ArrowLeft'))return k==='ArrowRight'?1:-1;
+    // Backup shortcuts in case the browser reserves Ctrl+Arrow.
+    if(!e.ctrlKey&&e.shiftKey&&(k==='KeyL'||k==='KeyJ'||e.key.toLowerCase()==='l'||e.key.toLowerCase()==='j'))return k==='KeyL'||e.key.toLowerCase()==='l'?1:-1;
+    return 0;
+  }
+  function chapterShortcut(e) {
+    const k=e.code||e.key;
+    if(e.type==='keyup'&&consumedKeys.delete(k)){
+      e.preventDefault();e.stopImmediatePropagation();return;
+    }
+    const direction=shortcutDirection(e);
+    if(!direction)return;
+    const path=e.composedPath?.()||[e.target];
+    if(path.some(el=>el instanceof Element&&(el.isContentEditable||el.matches('textarea, select, [role="textbox"], input:not([type="range"]):not([type="button"]):not([type="checkbox"]):not([type="radio"]), [contenteditable]:not([contenteditable="false"])'))))return;
+    if(!getId())return;
+    if(!e.repeat)log('shortcut received',{key:e.key,code:e.code,event:e.type,chapters:chapters.length,video:getId()});
+    // Refresh immediately if the page just changed or chapters arrived late.
+    if(getId()!==id||!player?.isConnected||chapters.length<2)tick();
+    const v=getVideo();
+    if(getId()!==id||!player?.isConnected||!v||ad()||chapters.length<2||!Number.isFinite(v.currentTime)||!Number.isFinite(v.duration)){
+      if(!e.repeat)log('shortcut unavailable',{chapters:chapters.length,player:!!player,ad:!!ad()});return;
+    }
+    e.preventDefault();e.stopImmediatePropagation();
+    if(e.type==='keydown')consumedKeys.add(k);
+    if(e.repeat)return;
+    const i=indexAt(v.currentTime+0.1);
+    const next=direction>0?i+1:Math.max(0,i-1);
+    const c=chapters[next];
+    if(c){const from=v.currentTime;const ok=seek(c.time);log('chapter seek',{from,to:c.time,ok});}
+    else log('chapter boundary',{direction,index:i});
+  }
+  window.addEventListener('keydown',chapterShortcut,true);
+  window.addEventListener('keyup',chapterShortcut,true);
+  window.addEventListener('blur',()=>consumedKeys.clear());
   function detachBar(){if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
   function clear(){detachBar();panel?.remove();panel=null;rows=[];active=-2;chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
@@ -100,18 +135,18 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>{const v=getVideo();if(v)seek(chapters[Math.max(0,indexAt(v.currentTime)-1)].time);}),button('▶','Следующая глава (Ctrl + →)',()=>{const v=getVideo();if(v){const c=chapters[indexAt(v.currentTime)+1];if(c)seek(c.time);}}),toggle);
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>{const v=getVideo();if(v)seek(chapters[Math.max(0,indexAt(v.currentTime)-1)].time);}),button('▶','Следующая глава (Ctrl + →)',()=>{const v=getVideo();if(v){const c=chapters[indexAt(v.currentTime)+1];if(c)seek(c.time);}}),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.1.1',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';for(const c of chapters){if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const b=button(fmt(c.time)+' — '+c.title,c.title,()=>seek(c.time));b.dataset.search=(c.group+' '+c.title+' '+fmt(c.time)).toLowerCase();list.append(b);rows.push(b);}
     search.addEventListener('input',()=>{const q=search.value.toLowerCase().trim();for(const b of rows)b.hidden=!b.dataset.search.includes(q);for(const g of list.querySelectorAll('.yac-group')){let n=g.nextElementSibling,visible=false;while(n&&!n.classList.contains('yac-group')){if(!n.hidden)visible=true;n=n.nextElementSibling;}g.hidden=!visible;}});
     panel.append(header,search,list);host.prepend(panel);
   }
-  function tick(){const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;
+  function tick(){installStyle();const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;
     const p=document.getElementById('movie_player');if(!p)return;if(p!==player){clear();player=p;}
     const v=getVideo();if(!v||ad()){if(markers)markers.hidden=true;if(tip)tip.style.display='none';return;}
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     const raw=rawDescription(id,p);if(!raw)return;
     const sig=id+'\n'+duration+'\n'+raw;
-    if(sig!==signature){const next=parse(raw).filter(c=>c.time<duration);clear();signature=sig;if(next.length<2)return;chapters=next;}
+    if(sig!==signature){const next=parse(raw).filter(c=>c.time<duration);clear();signature=sig;if(next.length<2)return;chapters=next;log('chapters loaded',{count:chapters.length,video:id});}
     if(chapters.length<2)return;
     const nextBar=p.querySelector('.ytp-progress-bar-container');
     if(nextBar&&!nativeChapters()){if(nextBar!==bar||!markers?.isConnected)attachBar(nextBar,duration);markers.hidden=false;}else if(bar)detachBar();
