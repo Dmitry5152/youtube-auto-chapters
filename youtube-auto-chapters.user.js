@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.3
+// @version      1.5.4
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -247,7 +247,7 @@
       if(confirm)completeChapter(current);
       if(i>=0)return jumpYellow(chapters[i].time);
       if(confirm){
-        stopYellow('Все оставшиеся отложенные фрагменты пройдены');
+        stopYellow('Конец очереди — жёлтые отметки сохранены');
         if(!v.paused)v.pause();saveMarks();
       }
       return false;
@@ -273,7 +273,7 @@
     if(v.currentTime<end-(ended?0.1:0))return;
     const next=nextYellowIndex(chapters,marks,yellowTime);
     if(next<0){
-      stopYellow('Все отложенные фрагменты пройдены');
+      stopYellow('Конец очереди — жёлтые отметки сохранены');
       if(!v.paused)v.pause();saveMarks();return;
     }
     jumpYellow(chapters[next].time);
@@ -376,7 +376,8 @@
     dirty=true;saveMarks();refreshMarks();refreshTools();
   }
   function completeChapter(c){
-    if(!c||getId()!==markVideo||marks[c.time]==='done')return false;
+    // A deliberate bookmark must survive every automatic/shortcut completion.
+    if(!c||getId()!==markVideo||marks[c.time]==='done'||marks[c.time]==='later')return false;
     marks[c.time]='done';dirty=true;saveMarks();refreshMarks();refreshTools();
     return true;
   }
@@ -560,7 +561,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.3]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.4]',message,details);
   }
   function seek(t,keepLoop=false){
     const v=getVideo();if(!v||ad())return false;
@@ -632,7 +633,7 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.3',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.4',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -707,7 +708,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.3',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.4',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
