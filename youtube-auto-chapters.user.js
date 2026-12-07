@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.0.0
+// @version      1.1.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -69,6 +69,24 @@
   }
   function indexAt(t) {let lo=0,hi=chapters.length;while(lo<hi){const mid=(lo+hi)>>1;if(chapters[mid].time<=t)lo=mid+1;else hi=mid;}return lo-1;}
   function seek(t){const v=getVideo();if(!v||ad())return;try{v.currentTime=t;}catch(e){console.warn('[YouTube Auto Chapters]',e);}}
+  function chapterShortcut(e) {
+    if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing ||
+        (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft')) return;
+    if (e.composedPath().some(el => el instanceof Element &&
+        (el.isContentEditable || el.matches('input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])')))) return;
+    if (!id || getId() !== id || !player?.isConnected || chapters.length < 2 || ad()) return;
+    const v = getVideo();
+    if (!v || !Number.isFinite(v.currentTime) || !Number.isFinite(v.duration)) return;
+    // Capture before YouTube's own key handlers, including in fullscreen.
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.repeat) return;
+    const i = indexAt(v.currentTime + 0.1);
+    const next = e.key === 'ArrowRight' ? i + 1 : Math.max(0, i - 1);
+    const c = chapters[next];
+    if (c) seek(c.time);
+  }
+  window.addEventListener('keydown', chapterShortcut, true);
   function detachBar(){if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
   function clear(){detachBar();panel?.remove();panel=null;rows=[];active=-2;chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
@@ -82,7 +100,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава',()=>{const v=getVideo();if(v)seek(chapters[Math.max(0,indexAt(v.currentTime)-1)].time);}),button('▶','Следующая глава',()=>{const v=getVideo();if(v){const c=chapters[indexAt(v.currentTime)+1];if(c)seek(c.time);}}),toggle);
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>{const v=getVideo();if(v)seek(chapters[Math.max(0,indexAt(v.currentTime)-1)].time);}),button('▶','Следующая глава (Ctrl + →)',()=>{const v=getVideo();if(v){const c=chapters[indexAt(v.currentTime)+1];if(c)seek(c.time);}}),toggle);
     let group='';for(const c of chapters){if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const b=button(fmt(c.time)+' — '+c.title,c.title,()=>seek(c.time));b.dataset.search=(c.group+' '+c.title+' '+fmt(c.time)).toLowerCase();list.append(b);rows.push(b);}
     search.addEventListener('input',()=>{const q=search.value.toLowerCase().trim();for(const b of rows)b.hidden=!b.dataset.search.includes(q);for(const g of list.querySelectorAll('.yac-group')){let n=g.nextElementSibling,visible=false;while(n&&!n.classList.contains('yac-group')){if(!n.hidden)visible=true;n=n.nextElementSibling;}g.hidden=!visible;}});
     panel.append(header,search,list);host.prepend(panel);
