@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.4
+// @version      1.5.5
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -92,8 +92,8 @@
     #yac-chapter-control:hover{background:#ffffff18}
     #yac-chapter-control span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
     #yac-chapter-control svg{width:16px;height:16px;flex-shrink:0;fill:currentColor}
-    #yac-sidebar{box-sizing:border-box;display:flex;flex-direction:column;max-height:min(65vh,620px);min-height:180px;border:1px solid var(--yt-spec-10-percent-layer,#8884);border-radius:12px;background:var(--yt-spec-base-background,#fff);color:var(--yt-spec-text-primary,#111);font:14px Roboto,Arial,sans-serif;overflow:hidden;margin-bottom:12px}
-    #yac-sidebar.yac-overlay{position:absolute;z-index:70;right:12px;top:12px;bottom:65px;width:min(380px,65%);max-height:none;min-height:0;margin:0;background:#181818f5;color:#fff;box-shadow:0 3px 16px #0006}
+    #yac-sidebar{box-sizing:border-box;display:flex;flex-direction:column;height:min(65vh,620px);max-height:min(65vh,620px);min-height:180px;border:1px solid var(--yt-spec-10-percent-layer,#8884);border-radius:12px;background:var(--yt-spec-base-background,#fff);color:var(--yt-spec-text-primary,#111);font:14px Roboto,Arial,sans-serif;overflow:hidden;margin-bottom:12px}
+    #yac-sidebar.yac-overlay{position:absolute;z-index:70;right:12px;top:12px;bottom:65px;width:min(380px,65%);height:auto;max-height:none;min-height:0;margin:0;background:#181818f5;color:#fff;box-shadow:0 3px 16px #0006}
     #yac-sidebar header{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #8884}
     #yac-sidebar header strong{flex:1;font-size:16px}
     #yac-sidebar button{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;border-radius:8px}
@@ -133,6 +133,10 @@
     #yac-sidebar .yac-entry .yac-mark:focus-visible,#yac-panel .yac-entry .yac-mark:focus-visible,
     #yac-sidebar .yac-entry .yac-note:focus-visible,#yac-panel .yac-entry .yac-note:focus-visible{outline:2px solid currentColor;outline-offset:2px}
     .yac-entry.yac-active{outline:1px solid #8889;outline-offset:-1px}
+    #yac-sidebar .yac-entry.yac-active{outline:2px solid currentColor;outline-offset:-2px}
+    #yac-sidebar .yac-entry.yac-active .yac-title{font-weight:600}
+    #yac-sidebar .yac-entry.yac-active .yac-jump{position:relative}
+    #yac-sidebar .yac-entry.yac-active .yac-jump::before{content:'';position:absolute;left:1px;top:50%;transform:translateY(-50%);width:3px;height:22px;border-radius:2px;background:currentColor}
     #yac-sidebar .yac-filters,#yac-panel .yac-filters{display:flex;gap:4px;flex-wrap:wrap;padding:4px 8px;align-items:center}
     #yac-sidebar .yac-filters button,#yac-panel .yac-filters button{padding:5px 8px;font-size:12px;width:auto}
     .yac-filters button[aria-pressed="true"]{background:#8884!important;font-weight:600}
@@ -169,7 +173,7 @@
   function installStyle(){if(!style.isConnected && document.head)document.head.append(style);}
   let id='', chapters=[], signature='', player=null, bar=null, panel=null, markers=null, tip=null, rows=[], active=-2;
   let mouseMove=null,mouseLeave=null;
-  let chapterControl=null,sidePanel=null,sideRows=[],sideOpen=false,sideActive=-2;
+  let chapterControl=null,sidePanel=null,sideRows=[],sideOpen=false,sideActive=-2,sideFocusPending=false,sideRevealIndex=-1;
   let markVideo='',marks={},coverage=[],dirty=false,saveAt=0,markerDuration=0,mainFilter=null,sideFilter=null;
   const storePrefix='yac:marks:v1:';
   let notes={},position=0,resumeAt=0,videoTitle='',chapterCatalog=[],positionAt=0,lastPositionSave=0,loopTime=null,loopPendingUntil=0,loopTarget=null;
@@ -517,7 +521,7 @@
     function apply(){
       const filter=yellowTime!==null?'later':selected;
       const q=search.value.toLowerCase().trim();
-      for(const b of entries)b.hidden=!b.dataset.search.includes(q)||(filter!=='all'&&(b.dataset.status||'new')!==filter);
+      for(const b of entries)b.hidden=!(entries===sideRows&&Number(b.dataset.index)===sideRevealIndex)&&(!b.dataset.search.includes(q)||(filter!=='all'&&(b.dataset.status||'new')!==filter));
       for(const g of list.querySelectorAll('.yac-group')){
         let n=g.nextElementSibling,visible=false;
         while(n&&!n.classList.contains('yac-group')){if(!n.hidden)visible=true;n=n.nextElementSibling;}g.hidden=!visible;
@@ -527,9 +531,9 @@
       for(const [b,key] of buttons)b.setAttribute('aria-pressed',String(key===filter));
     }
     for(const [key,label] of [['all','Все'],['later','★ На потом'],['done','✓ Просмотрено'],['new','Не отмечено']]){
-      const b=button(label,label,()=>{if(yellowTime!==null&&key!=='later')stopYellow();selected=key;apply();});buttons.push([b,key]);filters.append(b);
+      const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(yellowTime!==null&&key!=='later')stopYellow();selected=key;apply();});buttons.push([b,key]);filters.append(b);
     }
-    search.addEventListener('input',apply);
+    search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;apply();});
     return {filters,summary,apply};
   }
   function paintProgressMarks(){
@@ -561,7 +565,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.4]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.5]',message,details);
   }
   function seek(t,keepLoop=false){
     const v=getVideo();if(!v||ad())return false;
@@ -622,7 +626,7 @@
   }
   function removeChapterUI(){
     chapterControl?.remove();sidePanel?.remove();
-    player?.classList.remove('yac-replace-native');chapterControl=sidePanel=null;sideRows=[];sideFilter=null;sideOpen=false;sideActive=-2;
+    player?.classList.remove('yac-replace-native');chapterControl=sidePanel=null;sideRows=[];sideFilter=null;sideOpen=false;sideActive=-2;sideFocusPending=false;sideRevealIndex=-1;
   }
   function sidebarHost(){
     if(!player)return null;
@@ -633,11 +637,11 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.4',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.5',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
-    sidePanel?.remove();sideRows=[];sideActive=-2;
+    sidePanel?.remove();sideRows=[];sideActive=-2;sideFocusPending=false;sideRevealIndex=-1;
     sidePanel=document.createElement('section');sidePanel.id='yac-sidebar';sidePanel.setAttribute('aria-label','Главы видео');
     const header=document.createElement('header'),title=document.createElement('strong');
     title.textContent='Главы ('+chapters.length+')';
@@ -656,15 +660,22 @@
   }
   function setSideOpen(open){
     sideOpen=open;chapterControl?.setAttribute('aria-expanded',String(open));
-    if(!open){sidePanel?.remove();sidePanel=null;sideRows=[];sideFilter=null;sideActive=-2;return;}
+    if(!open){sidePanel?.remove();sidePanel=null;sideRows=[];sideFilter=null;sideActive=-2;sideFocusPending=false;sideRevealIndex=-1;return;}
     if(!sidePanel)buildSidebar();
-    placeSidebar();updateChapterUI(getVideo()?.currentTime||0);
+    placeSidebar();
+    const t=getVideo()?.currentTime||0,i=indexAt(t);
+    if(sideRows[i]?.hidden){sideRevealIndex=i;sideFilter?.();}
+    sideFocusPending=true;
+    updateChapterUI(t);
+    const openedPanel=sidePanel;
+    // The host may not have computed the flex layout during the click.
+    requestAnimationFrame(()=>{if(sideOpen&&sidePanel===openedPanel&&sideFocusPending)updateChapterUI(getVideo()?.currentTime||0);});
   }
   function placeSidebar(){
     if(!sideOpen||!sidePanel)return;
     const host=sidebarHost();if(!host)return;
     sidePanel.classList.toggle('yac-overlay',host===player);
-    if(sidePanel.parentElement!==host)host.prepend(sidePanel);
+    if(sidePanel.parentElement!==host){host.prepend(sidePanel);sideFocusPending=true;}
   }
   function updateChapterUI(t){
     const i=indexAt(t),c=chapters[i];
@@ -672,14 +683,24 @@
       const label=c?.title||'Главы';chapterControl.querySelector('span').textContent=label;
       chapterControl.title=label+' — открыть список глав';chapterControl.dataset.status=c?statusOf(c):'';
     }
-    if(sidePanel&&i!==sideActive){
-      sideActive=i;sideRows.forEach((b,j)=>{b.classList.toggle('yac-active',j===i);if(j===i)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');});
-      const row=sideRows[i],list=sidePanel.querySelector('#yac-side-list');
-      if(row&&list&&!row.hidden&&!sidePanel.querySelector('input').value){
-        const r=row.getBoundingClientRect(),l=list.getBoundingClientRect();
-        if(r.top<l.top||r.bottom>l.bottom)list.scrollTop+=r.top-l.top-(l.height-r.height)/2;
-      }
+    if(!sidePanel)return;
+    const changed=i!==sideActive;
+    if(changed){
+      sideActive=i;
+      if(sideRevealIndex>=0&&sideRevealIndex!==i){sideRevealIndex=-1;sideFilter?.();}
+      sideRows.forEach((b,j)=>{b.classList.toggle('yac-active',j===i);if(j===i)b.setAttribute('aria-current','true');else b.removeAttribute('aria-current');});
     }
+    if(!changed&&!sideFocusPending)return;
+    const row=sideRows[i],list=sidePanel.querySelector('#yac-side-list');
+    if(!row||!list||row.hidden||(!sideFocusPending&&sidePanel.querySelector('input').value)){sideFocusPending=false;return;}
+    const r=row.getBoundingClientRect(),l=list.getBoundingClientRect();
+    // Only scroll the chapter list, never the watch page or player.
+    if(!list.clientHeight||!r.height||!l.height){sideFocusPending=true;return;}
+    if(sideFocusPending||r.top<l.top||r.bottom>l.bottom){
+      const offset=r.top-l.top-(list.clientHeight-r.height)/2;
+      list.scrollTop=Math.max(0,Math.min(list.scrollHeight-list.clientHeight,list.scrollTop+offset));
+    }
+    sideFocusPending=false;
   }
   function syncChapterUI(t){
     // Replace native title only after our own control is mounted.
@@ -708,7 +729,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.4',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.5',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
