@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.5
+// @version      1.5.6
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -78,7 +78,10 @@
     #yac-markers{position:absolute;inset:0;pointer-events:none;z-index:35;overflow:visible}
     #yac-markers i{position:absolute;top:0;bottom:0;width:2px;background:#111;box-shadow:0 0 1px #fff;transform:translateX(-1px)}
     #yac-hover{position:absolute;bottom:48px;left:0;max-width:min(420px,80vw);padding:6px 10px;background:rgba(20,20,20,.96);color:white;border-radius:6px;white-space:normal;font:13px Arial,sans-serif;pointer-events:none;z-index:100;display:none;box-shadow:0 2px 6px #0006}
-    #yac-panel{color:var(--yt-spec-text-primary,#eee);background:var(--yt-spec-badge-chip-background,rgba(128,128,128,.12));border-radius:12px;padding:12px;margin:12px 0;font:14px Roboto,Arial,sans-serif}
+    #yac-panel{color:#161616;background:#f2f2f2;color-scheme:light;border-radius:12px;padding:12px;margin:12px 0;font:14px Roboto,Arial,sans-serif}
+    html[dark] #yac-panel,html[dark="true"] #yac-panel,ytd-app[dark] #yac-panel{color:#f1f1f1;background:#272727;color-scheme:dark}
+    #yac-panel button:disabled{opacity:.55}
+    #yac-panel[hidden]{display:none!important}
     #yac-panel button{font:inherit;color:inherit;background:transparent;border:0;border-radius:7px;cursor:pointer;padding:7px 9px;text-align:left}
     #yac-panel button:hover,#yac-panel button.yac-active{background:rgba(128,128,128,.25)}
     #yac-panel header{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -565,7 +568,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.5]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.6]',message,details);
   }
   function seek(t,keepLoop=false){
     const v=getVideo();if(!v||ad())return false;
@@ -618,7 +621,13 @@
   window.addEventListener('keyup',chapterShortcut,true);
   window.addEventListener('blur',()=>consumedKeys.clear());
   function detachBar(){if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
-  function clear(){saveMarks();trackVideo(null);yellowTime=null;yellowPending=null;yellowMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();panel?.remove();panel=null;rows=[];mainFilter=null;active=-2;chapters=[];signature='';}
+  function removeFallbackPanel(){panel?.remove();panel=null;rows=[];mainFilter=null;active=-2;}
+  function syncFallbackPanel(controlReady,host){
+    if(controlReady){if(panel)removeFallbackPanel();return;}
+    if(host&&(!panel?.isConnected||panel.parentElement!==host))buildPanel(host);
+    if(panel)panel.hidden=false;
+  }
+  function clear(){saveMarks();trackVideo(null);yellowTime=null;yellowPending=null;yellowMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
   function nativeChapterControl(){
     const el=player?.querySelector('.ytp-chapter-title');
@@ -637,7 +646,7 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.5',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.6',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -705,7 +714,9 @@
   function syncChapterUI(t){
     // Replace native title only after our own control is mounted.
     const time=player?.querySelector('.ytp-time-display');
-    if(!time?.parentElement)return;
+    if(!time?.parentElement||!time.isConnected){
+      chapterControl?.remove();player?.classList.remove('yac-replace-native');return false;
+    }
     if(!chapterControl){
       chapterControl=button('','Открыть главы',()=>setSideOpen(!sideOpen));chapterControl.id='yac-chapter-control';
       chapterControl.setAttribute('aria-expanded','false');chapterControl.setAttribute('aria-controls','yac-sidebar');
@@ -717,6 +728,7 @@
     }
     if(time.nextElementSibling!==chapterControl)time.after(chapterControl);
     chapterControl.hidden=false;player.classList.add('yac-replace-native');placeSidebar();updateChapterUI(t);
+    return chapterControl.isConnected;
   }
   function attachBar(next,duration){detachBar();bar=next;markerDuration=duration;markers=document.createElement('div');markers.id='yac-markers';tip=document.createElement('div');tip.id='yac-hover';bar.append(markers,tip);
     for(const c of chapters){if(c.time<=0||c.time>=duration)continue;const mark=document.createElement('i');mark.style.left=(100*c.time/duration)+'%';markers.append(mark);}
@@ -729,7 +741,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.5',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.6',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
@@ -738,7 +750,7 @@
   }
   function tick(){installStyle();const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;loadMarks(id);
     const p=document.getElementById('movie_player');if(!p)return;if(p!==player){clear();player=p;}
-    const v=getVideo();if(!v||ad()){lastSample=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;if(tip)tip.style.display='none';return;}
+    const v=getVideo();if(!v||ad()){if(panel)panel.hidden=true;lastSample=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;if(tip)tip.style.display='none';return;}
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     const raw=rawDescription(id,p),native=nativeChapterData();
     const parsed=parse(raw).filter(c=>c.time<duration);
@@ -749,9 +761,10 @@
     if(chapters.length<2)return;
     const nextBar=p.querySelector('.ytp-progress-bar-container');
     if(nextBar){if(nextBar!==bar||!markers?.isConnected)attachBar(nextBar,duration);markers.hidden=false;}else if(bar)detachBar();
-    const host=document.querySelector('ytd-watch-flexy #below')||document.querySelector('ytd-watch-flexy #primary-inner');if(host&&!panel?.isConnected)buildPanel(host);
     trackVideo(v);collectPlayback(v);updatePosition(v);enforceLoop(v);enforceYellow(v);
-    syncChapterUI(v.currentTime);
+    const controlReady=syncChapterUI(v.currentTime);
+    const host=document.querySelector('ytd-watch-flexy #below')||document.querySelector('ytd-watch-flexy #primary-inner');
+    syncFallbackPanel(controlReady,host);
     const i=indexAt(v.currentTime);if(i!==active){active=i;const c=chapters[i];const cur=panel?.querySelector('#yac-current');if(cur)cur.textContent=c?fmt(c.time)+' — '+c.title:'До первой главы';rows.forEach((b,j)=>b.classList.toggle('yac-active',j===i));}
   }
   document.addEventListener('yt-navigate-start',()=>{clear();id='';player=null;});
