@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.1
+// @version      1.5.2
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -110,10 +110,10 @@
     #yac-sidebar .yac-entry,#yac-panel .yac-entry{display:flex;align-items:stretch;border-radius:8px;margin:2px 0;gap:2px;border-left:3px solid transparent}
     #yac-sidebar .yac-entry .yac-jump,#yac-panel .yac-entry .yac-jump{flex:1;min-width:0;width:auto;align-items:center}
     #yac-sidebar .yac-entry .yac-mark,#yac-panel .yac-entry .yac-mark{display:flex;align-items:center;justify-content:center;flex:none;width:29px;padding:4px;font-size:17px}
-    .yac-entry[data-status="done"]{background:rgba(34,160,79,.19);border-left-color:#269c50!important}
-    .yac-entry[data-status="later"]{background:rgba(235,185,20,.20);border-left-color:#d5a500!important}
-    .yac-mark[data-kind="done"]{color:#24964e!important}
-    .yac-mark[data-kind="later"]{color:#c99b00!important}
+    .yac-entry[data-status="done"]{background:rgba(20,166,74,.48);border-left-color:#119c48!important}
+    .yac-entry[data-status="later"]{background:rgba(235,179,0,.52);border-left-color:#d29b00!important}
+    .yac-mark[data-kind="done"]{color:#087d32!important}
+    .yac-mark[data-kind="later"]{color:#8b6500!important}
     .yac-mark[aria-pressed="true"]{background:#8883!important;font-weight:bold}
     .yac-entry.yac-active{outline:1px solid #8889;outline-offset:-1px}
     #yac-sidebar .yac-filters,#yac-panel .yac-filters{display:flex;gap:4px;flex-wrap:wrap;padding:4px 8px;align-items:center}
@@ -121,8 +121,8 @@
     .yac-filters button[aria-pressed="true"]{background:#8884!important;font-weight:600}
     .yac-summary{font-size:12px;opacity:.8;padding:3px 12px 7px}
     #yac-markers .yac-progress-status{position:absolute;top:0;bottom:0;opacity:.8}
-    #yac-markers .yac-progress-status[data-status="done"]{background:#22a653}
-    #yac-markers .yac-progress-status[data-status="later"]{background:#edbb22}
+    #yac-markers .yac-progress-status[data-status="done"]{background:#16a34a}
+    #yac-markers .yac-progress-status[data-status="later"]{background:#e0a800}
     #yac-chapter-control[data-status="done"]{color:#65df8f}
     #yac-chapter-control[data-status="later"]{color:#ffdc58}
     #yac-sidebar .yac-thumb{display:block;position:relative;flex:0 0 94px;width:94px;height:53px;border-radius:6px;overflow:hidden;background-color:#8882;background-repeat:no-repeat}
@@ -136,17 +136,17 @@
     .yac-note-editor textarea{box-sizing:border-box;width:100%;resize:vertical;min-height:44px;background:transparent;color:inherit;border:1px solid #8886;border-radius:6px;padding:5px;font:inherit}
     .yac-entry .yac-percent{flex-basis:100%;height:3px;background:#8882;border-radius:3px;overflow:hidden;margin:0 4px 3px}
     .yac-percent i{display:block;height:100%;background:#888;border-radius:3px}
-    .yac-entry[data-status="done"] .yac-percent i{background:#269c50}
-    .yac-entry[data-status="later"] .yac-percent i{background:#d5a500}
+    .yac-entry[data-status="done"] .yac-percent i{background:#119c48}
+    .yac-entry[data-status="later"] .yac-percent i{background:#d29b00}
     .yac-tools{padding:4px 8px;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
     .yac-tools button{padding:5px 8px!important;font-size:12px!important;width:auto!important}
     .yac-tools button[aria-pressed="true"]{background:#8884!important;font-weight:600}
     .yac-settings{padding:6px 10px;border-bottom:1px solid #8884;max-height:45vh;overflow:auto}
     .yac-settings label{display:flex;gap:8px;align-items:center;padding:5px 0}
     .yac-settings a{display:block;color:inherit;text-decoration:underline;padding:5px 0;overflow-wrap:anywhere}
-    .yac-settings input[type="checkbox"]{accent-color:#269c50}
+    .yac-settings input[type="checkbox"]{accent-color:#119c48}
     .yac-resume{font-weight:600!important}
-    .yac-tools button.yac-yellow[aria-pressed="true"]{background:#d5a50035!important;color:inherit;box-shadow:inset 0 0 0 1px #d5a500}
+    .yac-tools button.yac-yellow[aria-pressed="true"]{background:#d29b005e!important;color:inherit;box-shadow:inset 0 0 0 1px #d29b00}
     .yac-yellow-message{font-size:12px;padding:2px 10px 5px;opacity:.85}
   `;
   function installStyle(){if(!style.isConnected && document.head)document.head.append(style);}
@@ -543,7 +543,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.2]',message,details);
   }
   function seek(t,keepLoop=false){
     const v=getVideo();if(!v||ad())return false;
@@ -615,7 +615,7 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.1',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.2',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -690,7 +690,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.1',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.2',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
