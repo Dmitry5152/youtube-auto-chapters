@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.12
+// @version      1.5.13
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -82,6 +82,38 @@
   function coverageFraction(ranges,start,end){
     if(!(end>start))return 0;
     return Math.min(1,mergeRanges(ranges).reduce((sum,[a,b])=>sum+Math.max(0,Math.min(end,b)-Math.max(start,a)),0)/(end-start));
+  }
+  // Use measured native chapter rectangles, not a global linear time scale,
+  // when YouTube and our chapter data have identical boundaries.
+  function buildChapterLayout(chapters,duration,track,rects){
+    if(!track||!Number.isFinite(track.left)||!(track.width>0)||!(duration>0)||chapters.length<2||Math.abs(chapters[0].time)>0.05||rects.length!==chapters.length)return null;
+    const out=[];
+    for(let i=0;i<chapters.length;i++){
+      const r=rects[i],start=chapters[i].time,end=chapters[i+1]?.time??duration;
+      if(!r||!Number.isFinite(r.left)||!Number.isFinite(r.width)||r.width<0||!(end>start))return null;
+      const left=(r.left-track.left)/track.width,right=(r.left+r.width-track.left)/track.width;
+      if(left<-.005||right>1.005||(i&&left<out[i-1].right-.002))return null;
+      out.push({start,end,left:Math.max(0,left),right:Math.min(1,right)});
+    }
+    if(out[0].left>.02||out[out.length-1].right<.97)return null;
+    return out;
+  }
+  function timeFraction(t,duration,layout){
+    if(!Number.isFinite(t)||!(duration>0))return NaN;
+    t=Math.max(0,Math.min(duration,t));
+    if(!layout?.length)return t/duration;
+    const c=layout.find(c=>t>=c.start&&t<c.end);
+    if(!c)return t>=duration?layout.at(-1).right:layout[0].left;
+    return c.left+(c.right-c.left)*(t-c.start)/(c.end-c.start);
+  }
+  function fractionTime(x,duration,layout){
+    x=Math.max(0,Math.min(1,x));
+    if(!layout?.length)return x*duration;
+    for(const c of layout){
+      if(x<c.left)return c.start; // a gap belongs to the next chapter boundary
+      if(x<c.right&&c.right>c.left)return c.start+(c.end-c.start)*(x-c.left)/(c.right-c.left);
+    }
+    return duration;
   }
   function sameBoundaries(a,b){
     return a.length>=2&&a.length===b.length&&a.every((c,i)=>Math.abs(c.time-b[i].time)<0.05);
@@ -170,7 +202,7 @@
     ytd-watch-flexy.yac-own-chapters ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"],
     ytd-watch-flexy.yac-own-chapters ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-auto-chapters"]{display:none!important}
     /* Native boundaries can disappear outside hover; retain our separators in both modes. */
-    .yac-own-boundaries .ytp-chapter-hover-container{margin-right:0!important;margin-left:0!important}
+    /* Never change native chapter geometry: the player owns its hit areas. */
     .yac-own-boundaries .ytp-chapters-container{background-color:rgba(255,255,255,.28)}
 
     #yac-sidebar .yac-entry,#yac-panel .yac-entry{display:flex;align-items:stretch;border-radius:8px;margin:2px 0;gap:2px;border-left:3px solid transparent}
@@ -706,15 +738,36 @@
     search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;apply();});
     return {filters,summary,apply};
   }
+  let chapterLayout=null,nativeLayoutEligible=false,layoutSignature='';
+  function applyChapterLayout(){
+    if(!markers||!markerDuration)return;
+    const byTime=new Map((chapterLayout||[]).map(c=>[c.start,c]));
+    for(const el of markers.querySelectorAll('i,.yac-progress-status')){
+      const time=Number(el.dataset.time),c=byTime.get(time);
+      const left=c?c.left:time/markerDuration;
+      el.style.left=(100*left)+'%';
+      if(el.classList.contains('yac-progress-status')){
+        const end=Number(el.dataset.end);
+        el.style.width=(100*Math.max(0,c?c.right-c.left:(end-time)/markerDuration))+'%';
+      }
+      // A real native gap is already a separator. Draw our own only if absent.
+      if(el.tagName==='I'){
+        const i=chapterLayout?.findIndex(c=>c.start===time)??-1;
+        const gap=i>0?chapterLayout[i].left-chapterLayout[i-1].right:0;
+        el.style.visibility=i>0&&gap*(markers.getBoundingClientRect().width)>=1?'hidden':'visible';
+      }
+    }
+  }
   function paintProgressMarks(){
     if(!markers||!markerDuration)return;
     for(const el of markers.querySelectorAll('.yac-progress-status'))el.remove();
     chapters.forEach((c,i)=>{
       const status=statusOf(c);if(!status)return;
       const end=chapters[i+1]?.time??markerDuration;
-      const el=document.createElement('span');el.className='yac-progress-status';el.dataset.status=status;
+      const el=document.createElement('span');el.className='yac-progress-status';el.dataset.status=status;el.dataset.time=String(c.time);el.dataset.end=String(end);
       el.style.left=100*c.time/markerDuration+'%';el.style.width=100*Math.max(0,end-c.time)/markerDuration+'%';markers.prepend(el);
     });
+    applyChapterLayout();
   }
   const getId=()=>location.pathname==='/watch' ? new URLSearchParams(location.search).get('v') || '' : '';
   const getVideo=()=>player?.querySelector('video.html5-main-video') || player?.querySelector('video');
@@ -735,7 +788,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.12]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.13]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -743,7 +796,7 @@
     const r=lastSeekRequest;lastSeekRequest=null;
     log('seek settled',{video:id,target:r.target,actual:v.currentTime,delta:Number((v.currentTime-r.target).toFixed(3)),method:r.method});
     const seekVideo=id;
-    requestAnimationFrame(()=>{if(id===seekVideo){try{syncBarGeometry();const g=geometrySnapshot();log('seek geometry',{video:id,target:r.target,currentTime:g.currentTime,chapter:g.chapter,expected:g.expected,observed:g.observed,sliderAria:g.sliderAria,apiTime:g.apiTime,apiDuration:g.apiDuration,track:g.elements.track,overlay:g.elements.overlay});}catch{}}});
+    requestAnimationFrame(()=>{if(id===seekVideo){try{syncBarGeometry();const g=geometrySnapshot();log('seek geometry',{video:id,target:r.target,currentTime:g.currentTime,chapter:g.chapter,expected:g.expected,observed:g.observed,mapping:g.mapping,mappedChapter:g.mappedChapter,sliderAria:g.sliderAria,apiTime:g.apiTime,apiDuration:g.apiDuration,track:g.elements.track,overlay:g.elements.overlay});}catch{}}});
   }
   function seek(t,keepLoop=false,restoring=false){
     const v=getVideo();if(!v||ad())return false;
@@ -834,16 +887,21 @@
       const value=box[k].toFixed(3)+'px';
       if(markers.style[k]!==value)markers.style[k]=value;
     }
+    const nativeTrack=player?.querySelector('.ytp-chapters-container');
+    const nativeRects=nativeLayoutEligible?Array.from(nativeTrack?.querySelectorAll('.ytp-chapter-hover-container')||[],el=>el.getBoundingClientRect()):[];
+    const next=buildChapterLayout(chapters,markerDuration,tr,nativeRects);
+    const key=next?JSON.stringify(next.map(c=>[c.left,c.right].map(x=>Number(x.toFixed(7))))):'linear';
+    if(key!==layoutSignature){chapterLayout=next;layoutSignature=key;applyChapterLayout();}
   }
   let barResizeObserver=null;
-  function detachBar(){barResizeObserver?.disconnect();barResizeObserver=null;hideHover();if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
+  function detachBar(){chapterLayout=null;layoutSignature='';barResizeObserver?.disconnect();barResizeObserver=null;hideHover();if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
   function removeFallbackPanel(){panel?.remove();panel=null;rows=[];mainFilter=null;active=-2;}
   function syncFallbackPanel(controlReady,host){
     if(controlReady){if(panel)removeFallbackPanel();return;}
     if(host&&(!panel?.isConnected||panel.parentElement!==host))buildPanel(host);
     if(panel)panel.hidden=false;
   }
-  function clear(){saveMarks();trackVideo(null);lastSeekRequest=null;yellowTime=null;yellowPending=null;yellowMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
+  function clear(){nativeLayoutEligible=false;saveMarks();trackVideo(null);lastSeekRequest=null;yellowTime=null;yellowPending=null;yellowMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
   function nativeChapterControl(){
     const el=player?.querySelector('.ytp-chapter-title');
@@ -879,17 +937,17 @@
     const duration=v?.duration;
     const marker=Array.from(markers?.querySelectorAll('i')||[]).find(el=>Number(el.dataset.time)===c?.time);
     const mr=marker?.getBoundingClientRect();
-    const predictedX=t=>r?.width&&duration>0?round(r.left+t/duration*r.width):null;
+    const predictedX=t=>r?.width&&duration>0?round(r.left+timeFraction(t,duration,chapterLayout)*r.width):null;
     const scrubberX=sr&&sr.width>0?round(sr.left+sr.width/2):null;
     const actualX=predictedX(v?.currentTime);
     const nativeTrack=player?.querySelector('.ytp-chapters-container');
     const nativeSegments=Array.from(nativeTrack?.querySelectorAll('.ytp-chapter-hover-container')||[]);
-    return {video:id,currentTime:round(v?.currentTime),duration:round(duration),apiTime,apiDuration,paused:v?.paused,seeking:v?.seeking,playbackRate:v?.playbackRate,ad:!!ad(),skipDone:settings.skipDone,yellowMode:yellowTime!==null,chapter:{index,start:c?.time??null,end:round(end),title:c?.title??null,status:c?statusOf(c):null},expected:{playheadX:actualX,chapterStartX:predictedX(c?.time),chapterEndX:predictedX(end)},observed:{scrubberX,chapterMarkerX:mr?round(mr.left+mr.width/2):null,scrubberDeltaPx:scrubberX!==null&&actualX!==null?round(scrubberX-actualX):null},sliderAria:{now:track?.getAttribute('aria-valuenow'),max:track?.getAttribute('aria-valuemax')},playerClass:player?.className,fullscreen:!!document.fullscreenElement,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},hover:!!bar?.matches(':hover'),elements:{container:describe(bar),track:describe(track),overlay:describe(markers),overlayParent:describe(markers?.offsetParent),nativeTrack:describe(nativeTrack),scrubber:describe(scrubber),scrubberContainer:describe(player?.querySelector('.ytp-scrubber-container')),played:describe(player?.querySelector('.ytp-play-progress')),nearbyNativeSegments:nativeSegments.slice(Math.max(0,index-2),Math.max(0,index+3)).map(describe)},nativeSegmentCount:nativeSegments.length,nearbyChapters:chapters.slice(Math.max(0,index-2),Math.max(0,index+3)).map(c=>({time:c.time,title:c.title,status:statusOf(c)}))};
+    return {video:id,currentTime:round(v?.currentTime),duration:round(duration),apiTime,apiDuration,paused:v?.paused,seeking:v?.seeking,playbackRate:v?.playbackRate,ad:!!ad(),skipDone:settings.skipDone,yellowMode:yellowTime!==null,chapter:{index,start:c?.time??null,end:round(end),title:c?.title??null,status:c?statusOf(c):null},expected:{playheadX:actualX,chapterStartX:predictedX(c?.time),chapterEndX:predictedX(end)},observed:{scrubberX,chapterMarkerX:mr?round(mr.left+mr.width/2):null,scrubberDeltaPx:scrubberX!==null&&actualX!==null?round(scrubberX-actualX):null},sliderAria:{now:track?.getAttribute('aria-valuenow'),max:track?.getAttribute('aria-valuemax')},playerClass:player?.className,fullscreen:!!document.fullscreenElement,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},hover:!!bar?.matches(':hover'),elements:{container:describe(bar),track:describe(track),overlay:describe(markers),overlayParent:describe(markers?.offsetParent),nativeTrack:describe(nativeTrack),scrubber:describe(scrubber),scrubberContainer:describe(player?.querySelector('.ytp-scrubber-container')),played:describe(player?.querySelector('.ytp-play-progress')),nearbyNativeSegments:nativeSegments.slice(Math.max(0,index-2),Math.max(0,index+3)).map(describe)},mapping:chapterLayout?'native-rectangles':'linear',mappedChapter:chapterLayout?.[index]??null,nativeSegmentCount:nativeSegments.length,nearbyChapters:chapters.slice(Math.max(0,index-2),Math.max(0,index+3)).map(c=>({time:c.time,title:c.title,status:statusOf(c)}))};
   }
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.12',video:id,chapters:chapters.length,site:snapshot,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.13',video:id,chapters:chapters.length,site:snapshot,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -985,7 +1043,7 @@
     mouseMove=e=>{
       if(ad()||!bar?.isConnected||!tip?.isConnected){hideHover();return;}
       syncBarGeometry();const r=progressTrack()?.getBoundingClientRect();if(!r?.width){hideHover();return;}
-      const x=Math.max(0,Math.min(r.width,e.clientX-r.left)),t=x/r.width*duration;
+      const x=Math.max(0,Math.min(r.width,e.clientX-r.left)),t=fractionTime(x/r.width,duration,chapterLayout);
       const i=indexAt(t);if(i<0){hideHover();return;}
       const c=chapters[i];stamp.textContent=fmt(t);title.textContent='— '+c.title;
       tip.style.display='block';tip.style.maxWidth=Math.min(480,r.width)+'px';
@@ -1009,7 +1067,7 @@
   }
   function tick(){installStyle();const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;loadMarks(id);
     const p=document.getElementById('movie_player');if(!p)return;if(p!==player){clear();player=p;}
-    const v=getVideo();if(!v||ad()){if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;hideHover();return;}
+    const v=getVideo();if(!v||ad()){nativeLayoutEligible=false;if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;hideHover();return;}
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     if(!validPositionVideo(v))return;
     const restoring=processReloadResume(v);
@@ -1027,8 +1085,10 @@
     if(!restoring){collectPlayback(v);enforceLoop(v);enforceYellow(v);}
     const controlReady=syncChapterUI(v.currentTime);
     const nativeVisible=controlReady&&nativeChapters();
-    p.classList.toggle('yac-native-boundaries-match',nativeVisible&&sameBoundaries(chapters,native));
-    p.classList.toggle('yac-own-boundaries',nativeVisible&&!sameBoundaries(chapters,native));
+    nativeLayoutEligible=nativeVisible&&sameBoundaries(chapters,native);
+    p.classList.toggle('yac-native-boundaries-match',nativeLayoutEligible);
+    p.classList.toggle('yac-own-boundaries',nativeVisible&&!nativeLayoutEligible);
+    syncBarGeometry();
     const host=document.querySelector('ytd-watch-flexy #below')||document.querySelector('ytd-watch-flexy #primary-inner');
     syncFallbackPanel(controlReady,host);
     const i=indexAt(v.currentTime);if(i!==active){active=i;const c=chapters[i];const cur=panel?.querySelector('#yac-current');if(cur)cur.textContent=c?fmt(c.time)+' — '+c.title:'До первой главы';rows.forEach((b,j)=>b.classList.toggle('yac-active',j===i));}
