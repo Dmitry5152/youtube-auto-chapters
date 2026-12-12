@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.8
+// @version      1.5.9
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -121,7 +121,15 @@
   style.textContent = `
     #yac-markers{position:absolute;inset:0;pointer-events:none;z-index:35;overflow:visible}
     #yac-markers i{position:absolute;top:0;bottom:0;width:2px;background:#111;box-shadow:0 0 1px #fff;transform:translateX(-1px)}
-    #yac-hover{position:absolute;bottom:48px;left:0;max-width:min(420px,80vw);padding:6px 10px;background:rgba(20,20,20,.96);color:white;border-radius:6px;white-space:normal;font:13px Arial,sans-serif;pointer-events:none;z-index:100;display:none;box-shadow:0 2px 6px #0006}
+    #yac-hover{position:absolute;bottom:48px;left:0;box-sizing:border-box;max-width:min(480px,80vw);padding:6px 10px;background:#171717;color:#fff;border-radius:6px;white-space:normal;overflow-wrap:anywhere;font:13px/1.35 Arial,sans-serif;pointer-events:none;z-index:100;display:none;box-shadow:0 2px 6px #0006}
+    #yac-hover .yac-hover-time{font-weight:700;white-space:nowrap;margin-right:6px}
+    /* Hide only the native seek-preview text while our replacement is visible.
+       Keep the native thumbnail, its dimensions, and the rest of the player. */
+    .yac-hover-active .ytp-tooltip .ytp-tooltip-text-wrapper,
+    .yac-hover-active .ytp-tooltip .ytp-tooltip-progress-bar-pill,
+    .yac-hover-active .ytp-tooltip .ytp-tooltip-text,
+    .yac-hover-active .ytp-tooltip .ytp-tooltip-title,
+    .yac-hover-active .ytp-tooltip .ytp-tooltip-chapter-title{visibility:hidden!important}
     #yac-panel{color:#161616;background:#f2f2f2;color-scheme:light;border-radius:12px;padding:12px;margin:12px 0;font:14px Roboto,Arial,sans-serif}
     html[dark] #yac-panel,html[dark="true"] #yac-panel,ytd-app[dark] #yac-panel{color:#f1f1f1;background:#272727;color-scheme:dark}
     #yac-panel button:disabled{opacity:.55}
@@ -653,7 +661,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.8]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.9]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -721,7 +729,11 @@
   window.addEventListener('keyup',chapterShortcut,true);
   window.addEventListener('keypress',chapterShortcut,true);
   window.addEventListener('blur',()=>consumedKeys.clear());
-  function detachBar(){if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
+  function hideHover(){
+    if(tip)tip.style.display='none';
+    player?.classList.remove('yac-hover-active');
+  }
+  function detachBar(){hideHover();if(bar&&mouseMove){bar.removeEventListener('mousemove',mouseMove);bar.removeEventListener('mouseleave',mouseLeave);}markers?.remove();tip?.remove();bar=markers=tip=mouseMove=mouseLeave=null;}
   function removeFallbackPanel(){panel?.remove();panel=null;rows=[];mainFilter=null;active=-2;}
   function syncFallbackPanel(controlReady,host){
     if(controlReady){if(panel)removeFallbackPanel();return;}
@@ -749,7 +761,7 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.8',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.9',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -839,15 +851,27 @@
   function attachBar(next,duration){detachBar();bar=next;markerDuration=duration;markers=document.createElement('div');markers.id='yac-markers';tip=document.createElement('div');tip.id='yac-hover';bar.append(markers,tip);
     for(const c of chapters){if(c.time<=0||c.time>=duration)continue;const mark=document.createElement('i');mark.style.left=(100*c.time/duration)+'%';markers.append(mark);}
     paintProgressMarks();
-    mouseMove=e=>{if(ad())return;const r=bar.getBoundingClientRect();if(!r.width)return;const x=Math.max(0,Math.min(r.width,e.clientX-r.left));const i=indexAt(x/r.width*duration);if(i<0){tip.style.display='none';return;}const c=chapters[i];tip.textContent=fmt(c.time)+' — '+c.title;tip.style.display='block';tip.style.left=Math.max(0,Math.min(x-tip.offsetWidth/2,r.width-tip.offsetWidth))+'px';};
-    mouseLeave=()=>{if(tip)tip.style.display='none';};bar.addEventListener('mousemove',mouseMove);bar.addEventListener('mouseleave',mouseLeave);
+    const stamp=document.createElement('span');stamp.className='yac-hover-time';
+    const title=document.createElement('span');tip.append(stamp,title);
+    mouseMove=e=>{
+      if(ad()||!bar?.isConnected||!tip?.isConnected){hideHover();return;}
+      const r=bar.getBoundingClientRect();if(!r.width){hideHover();return;}
+      const x=Math.max(0,Math.min(r.width,e.clientX-r.left)),t=x/r.width*duration;
+      const i=indexAt(t);if(i<0){hideHover();return;}
+      const c=chapters[i];stamp.textContent=fmt(t);title.textContent='— '+c.title;
+      tip.style.display='block';tip.style.maxWidth=Math.min(480,r.width)+'px';
+      tip.style.left=Math.max(0,Math.min(x-tip.offsetWidth/2,r.width-tip.offsetWidth))+'px';
+      player?.classList.add('yac-hover-active');
+    };
+    mouseLeave=hideHover;
+    bar.addEventListener('mousemove',mouseMove);bar.addEventListener('mouseleave',mouseLeave);
   }
   function button(label,title,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.title=title;b.addEventListener('click',fn);return b;}
   function buildPanel(host){panel?.remove();rows=[];active=-2;panel=document.createElement('section');panel.id='yac-panel';const header=document.createElement('header'),current=document.createElement('span');current.id='yac-current';current.textContent='Главы';header.append(current);
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.8',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.9',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
@@ -856,7 +880,7 @@
   }
   function tick(){installStyle();const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;loadMarks(id);
     const p=document.getElementById('movie_player');if(!p)return;if(p!==player){clear();player=p;}
-    const v=getVideo();if(!v||ad()){if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;if(tip)tip.style.display='none';return;}
+    const v=getVideo();if(!v||ad()){if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;hideHover();return;}
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     const raw=rawDescription(id,p),native=nativeChapterData();
     const parsed=parse(raw).filter(c=>c.time<duration);
@@ -866,7 +890,7 @@
     if(sig!==signature){const reopen=sideOpen;clear();signature=sig;thumbSpec=spec;thumbMap=new Map(native.filter(c=>c.thumb).map(c=>[c.time,c.thumb]));if(next.length<2)return;chapters=next;const title=playerResponse()?.videoDetails?.title||document.title.replace(/ - YouTube$/,'');const newCatalog=new Map(next.map(c=>[c.time,{time:c.time,title:c.title}]));for(const c of chapterCatalog)if(marks[c.time]==='later'&&!newCatalog.has(c.time))newCatalog.set(c.time,c);const catalog=[...newCatalog.values()].sort((a,b)=>a.time-b.time);if(videoTitle!==title||JSON.stringify(chapterCatalog)!==JSON.stringify(catalog)){videoTitle=title;chapterCatalog=catalog;dirty=true;saveMarks();}checkWatched(duration);log('chapters loaded',{count:chapters.length,video:id,source:parsed.length>=2?'description':'native',nativeCount:native.length,nativeMatches:sameBoundaries(chapters,native),skipDone:settings.skipDone});if(reopen)setSideOpen(true);}
     if(chapters.length<2)return;
     const nextBar=p.querySelector('.ytp-progress-bar-container');
-    if(nextBar){if(nextBar!==bar||!markers?.isConnected)attachBar(nextBar,duration);markers.hidden=false;}else if(bar)detachBar();
+    if(nextBar){if(nextBar!==bar||!markers?.isConnected)attachBar(nextBar,duration);markers.hidden=false;if(!bar.matches(':hover'))hideHover();}else if(bar)detachBar();
     trackVideo(v);collectPlayback(v);updatePosition(v);enforceLoop(v);enforceYellow(v);
     const controlReady=syncChapterUI(v.currentTime);
     const nativeVisible=controlReady&&nativeChapters();
@@ -878,6 +902,7 @@
   }
   document.addEventListener('yt-navigate-start',()=>{clear();id='';player=null;});
   document.addEventListener('yt-navigate-finish',tick);
-  document.addEventListener('fullscreenchange',()=>{placeSidebar();});
+  document.addEventListener('fullscreenchange',()=>{hideHover();placeSidebar();});
+  window.addEventListener('blur',hideHover);
   setInterval(tick,500);tick();
 })();
