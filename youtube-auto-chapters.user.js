@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.13
+// @version      1.5.14
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -265,6 +265,8 @@
     .yac-settings a{display:block;color:inherit;text-decoration:underline;padding:5px 0;overflow-wrap:anywhere}
     .yac-settings input[type="checkbox"]{accent-color:#119c48}
     .yac-resume{font-weight:600!important}
+    #yac-sidebar .yac-reset,#yac-panel .yac-reset{border:1px solid #d34b4b!important;color:inherit;background:#d34b4b14!important}
+    #yac-sidebar .yac-reset:hover,#yac-panel .yac-reset:hover{background:#d34b4b30!important}
     .yac-tools button.yac-yellow[aria-pressed="true"]{background:#d29b005e!important;color:inherit;box-shadow:inset 0 0 0 1px #d29b00}
     .yac-yellow-message{font-size:12px;padding:2px 10px 5px;opacity:.85}
   `;
@@ -498,6 +500,33 @@
     toolsViews=toolsViews.filter(x=>x.root.isConnected);
     for(const x of toolsViews)x.update();
   }
+  // HTMLMediaElement.played retains earlier playback even after a reset.
+  // For reset videos in this document, count only newly observed playback.
+  const resetPlaybackVideos=new Set();
+  function resetVideoProgress(){
+    const video=id;
+    if(!video||video!==markVideo||getId()!==video||chapters.length<2)return false;
+    const done=Object.values(marks).filter(x=>x==='done').length;
+    const later=Object.values(marks).filter(x=>x==='later').length;
+    if(!window.confirm('Сбросить отметки и прогресс только этого видео?\n\n'+(videoTitle||video)+'\nЗелёные: '+done+' · Жёлтые: '+later+'\n\nВсе главы станут непросмотренными. Заметки, настройки, текущая позиция и данные других видео сохранятся.'))return false;
+    if(id!==video||markVideo!==video||getId()!==video)return false;
+    marks={};coverage=[];dirty=true;
+    resetPlaybackVideos.add(video);
+    lastSample=null;playedSignature='';
+    const v=getVideo(),source=v?.currentSrc||v?.src||'';
+    playedKey=video+'|'+source;
+    if(validPositionVideo(v)&&!v.paused&&!v.seeking&&!v.ended&&!reloadResume){
+      lastSample={t:v.currentTime,now:performance.now(),rate:v.playbackRate};
+    }
+    loopTime=null;loopPendingUntil=0;loopTarget=null;
+    stopYellow();
+    sideRevealIndex=-1;
+    mainFilter?.reset?.();sideFilter?.reset?.();
+    saveMarks();refreshMarks();refreshTools();
+    log('video progress reset',{video,done,later,persisted:!dirty});
+    if(dirty)window.alert('Отметки очищены на странице, но сохранить сброс не удалось. Проверьте доступность хранилища браузера.');
+    return true;
+  }
   function makeTools(){
     const root=document.createElement('div'),line=document.createElement('div'),prefs=document.createElement('div');
     line.className='yac-tools';prefs.className='yac-settings';prefs.hidden=true;
@@ -536,7 +565,10 @@
     txt.addEventListener('change',async()=>{const chosen=txt.files[0];txt.value='';if(await importBookmarkFile(chosen))fillLibrary();});
     const actions=document.createElement('div');actions.className='yac-tools';
     actions.append(button('Экспорт','Сохранить резервную копию',backup),button('Импорт JSON','Объединить резервную копию',()=>file.click()),button('Импорт TXT ★','Пометить главы из текстового списка жёлтым',()=>txt.click()),button('Обновить список','Обновить библиотеку',fillLibrary));
-    prefs.append(actions,file,txt,library);root.append(line,message,prefs);
+    const resetLine=document.createElement('div');resetLine.className='yac-tools';
+    const reset=button('↺ Сбросить прогресс видео','Очистить зелёные и жёлтые отметки и просмотр только этого ролика',()=>{if(resetVideoProgress())fillLibrary();});reset.className='yac-reset';
+    resetLine.append(reset);
+    prefs.append(actions,file,txt,resetLine,library);root.append(line,message,prefs);
     function update(){
       resume.hidden=!(resumeAt>0);resume.textContent='▶ Продолжить '+fmt(resumeAt);
       loop.setAttribute('aria-pressed',String(loopTime!==null));loop.textContent=loopTime===null?'↻ Повтор':'↻ '+fmt(loopTime);
@@ -599,7 +631,7 @@
     if(playedKey!==key){playedKey=key;playedSignature='';lastSample=null;}
     if(hadAd){hadAd=false;blockedSource=source;lastSample=null;}
     let ranges=[];
-    if(source&&source!==blockedSource){
+    if(source&&source!==blockedSource&&!resetPlaybackVideos.has(id)){
       try{for(let i=0;i<v.played.length;i++)ranges.push([Math.max(0,v.played.start(i)),Math.min(v.duration,v.played.end(i))]);}catch{}
     }else if(!v.seeking&&lastSample){
       const dt=(performance.now()-lastSample.now)/1000,advance=v.currentTime-lastSample.t;
@@ -621,7 +653,7 @@
     collectPlayback(e.currentTarget);updatePosition(e.currentTarget,e.type==='pause'||e.type==='seeked'||e.type==='ended');enforceLoop(e.currentTarget,e.type==='ended');enforceYellow(e.currentTarget,e.type==='ended');
     if(e.type==='pause'||e.type==='ended')saveMarks();
   }
-  const trackEvents=['timeupdate','seeking','seeked','pause','play','ratechange','ended','emptied'];
+  const trackEvents=['timeupdate','seeking','seeked','pause','play','playing','ratechange','ended','emptied'];
   function trackVideo(v){
     if(trackedVideo===v)return;
     if(trackedVideo)for(const e of trackEvents)trackedVideo.removeEventListener(e,playbackEvent);
@@ -736,6 +768,7 @@
       const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(yellowTime!==null&&key!=='later')stopYellow();selected=key;apply();});buttons.push([b,key]);filters.append(b);
     }
     search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;apply();});
+    apply.reset=()=>{selected='all';search.value='';apply();};
     return {filters,summary,apply};
   }
   let chapterLayout=null,nativeLayoutEligible=false,layoutSignature='';
@@ -788,7 +821,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.13]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.14]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -947,7 +980,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.13',video:id,chapters:chapters.length,site:snapshot,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.14',video:id,chapters:chapters.length,site:snapshot,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
