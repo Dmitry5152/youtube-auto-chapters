@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.9
+// @version      1.5.10
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -120,7 +120,9 @@
   const style = document.createElement('style');
   style.textContent = `
     #yac-markers{position:absolute;inset:0;pointer-events:none;z-index:35;overflow:visible}
-    #yac-markers i{position:absolute;top:0;bottom:0;width:2px;background:#111;box-shadow:0 0 1px #fff;transform:translateX(-1px)}
+    /* Always draw boundaries above colored status overlays, including at rest. */
+    #yac-markers{isolation:isolate}
+    #yac-markers i{position:absolute;display:block;top:0;bottom:0;width:2px;background:#121212;box-shadow:1px 0 0 rgba(255,255,255,.32);transform:translateX(-1px);z-index:2;opacity:1;pointer-events:none}
     #yac-hover{position:absolute;bottom:48px;left:0;box-sizing:border-box;max-width:min(480px,80vw);padding:6px 10px;background:#171717;color:#fff;border-radius:6px;white-space:normal;overflow-wrap:anywhere;font:13px/1.35 Arial,sans-serif;pointer-events:none;z-index:100;display:none;box-shadow:0 2px 6px #0006}
     #yac-hover .yac-hover-time{font-weight:700;white-space:nowrap;margin-right:6px}
     /* Hide only the native seek-preview text while our replacement is visible.
@@ -167,7 +169,7 @@
     .yac-replace-native .ytp-tooltip .ytp-tooltip-title{display:none!important}
     ytd-watch-flexy.yac-own-chapters ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-description-chapters"],
     ytd-watch-flexy.yac-own-chapters ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-macro-markers-auto-chapters"]{display:none!important}
-    .yac-native-boundaries-match #yac-markers i{display:none!important}
+    /* Native boundaries can disappear outside hover; retain our separators in both modes. */
     .yac-own-boundaries .ytp-chapter-hover-container{margin-right:0!important;margin-left:0!important}
     .yac-own-boundaries .ytp-chapters-container{background-color:rgba(255,255,255,.28)}
 
@@ -205,7 +207,7 @@
     #yac-sidebar .yac-filters button,#yac-panel .yac-filters button{padding:5px 8px;font-size:12px;width:auto}
     .yac-filters button[aria-pressed="true"]{background:#8884!important;font-weight:600}
     .yac-summary{font-size:12px;opacity:.8;padding:3px 12px 7px}
-    #yac-markers .yac-progress-status{position:absolute;top:0;bottom:0;opacity:.8}
+    #yac-markers .yac-progress-status{position:absolute;top:0;bottom:0;opacity:.8;z-index:1;pointer-events:none}
     #yac-markers .yac-progress-status[data-status="done"]{background:#16a34a}
     #yac-markers .yac-progress-status[data-status="later"]{background:#e0a800}
     #yac-chapter-control[data-status="done"]{color:#65df8f}
@@ -661,7 +663,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.9]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.10]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -761,7 +763,7 @@
     return player;
   }
   function copyDiagnostic(){
-    const data=JSON.stringify({version:'1.5.9',video:id,chapters:chapters.length,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.10',video:id,chapters:chapters.length,events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -871,7 +873,7 @@
     const search=document.createElement('input');search.id='yac-search';search.type='search';search.placeholder='Поиск по главам…';search.hidden=true;
     const list=document.createElement('div');list.id='yac-list';list.hidden=true;
     const toggle=button('Главы ('+chapters.length+')','Показать список глав',()=>{list.hidden=!list.hidden;search.hidden=list.hidden;toggle.setAttribute('aria-expanded',String(!list.hidden));});toggle.setAttribute('aria-expanded','false');
-    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.9',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
+    header.append(button('◀','Предыдущая глава (Ctrl + ←)',()=>navigateChapter(-1)),button('▶','Следующая глава (Ctrl + →)',()=>navigateChapter(1)),toggle,button('Лог','Скопировать диагностику горячих клавиш',async()=>{const data=JSON.stringify({version:'1.5.10',video:id,chapters:chapters.length,events:diagnostic},null,2);try{await navigator.clipboard.writeText(data);log('diagnostic copied');}catch{window.prompt('Скопируйте диагностику:',data);}}));
     let group='';chapters.forEach((c,i)=>{if(c.group&&c.group!==group){group=c.group;const g=document.createElement('div');g.className='yac-group';g.textContent=group;list.append(g);}const row=makeEntry(c,i,false);list.append(row);rows.push(row);});
     const ui=makeFilters(search,list,rows);mainFilter=ui.apply;
     ui.filters.hidden=ui.summary.hidden=true;
