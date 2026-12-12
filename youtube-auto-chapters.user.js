@@ -1033,7 +1033,14 @@
     syncFallbackPanel(controlReady,host);
     const i=indexAt(v.currentTime);if(i!==active){active=i;const c=chapters[i];const cur=panel?.querySelector('#yac-current');if(cur)cur.textContent=c?fmt(c.time)+' — '+c.title:'До первой главы';rows.forEach((b,j)=>b.classList.toggle('yac-active',j===i));}
   }
-  document.addEventListener('yt-navigate-start',()=>{flushPosition();cancelReloadResume('navigation');clear();id='';player=null;});
+  document.addEventListener('yt-navigate-start',()=>{
+    // YouTube can emit its initial SPA navigation events during a full reload.
+    // Keep the saved startup target until a different video is actually selected.
+    const next=getId();
+    if(reloadResume&&next!==reloadResume.video)cancelReloadResume('navigation');
+    if(reloadEligible&&next!==initialWatchId)reloadEligible=false;
+    flushPosition();clear();id='';player=null;
+  });
   document.addEventListener('yt-navigate-finish',tick);
   document.addEventListener('fullscreenchange',()=>{hideHover();placeSidebar();});
   window.addEventListener('blur',hideHover);
