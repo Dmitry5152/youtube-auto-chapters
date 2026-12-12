@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.14
+// @version      1.5.15
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -605,12 +605,14 @@
   function markChapter(c,kind){
     if(!c||getId()!==markVideo)return;
     marks[c.time]=statusOf(c)===kind?'new':kind;
+    log('chapter manually marked',{video:id,start:c.time,status:marks[c.time]});
     dirty=true;saveMarks();refreshMarks();refreshTools();
   }
   function completeChapter(c){
     // A deliberate bookmark must survive every automatic/shortcut completion.
     if(!c||getId()!==markVideo||marks[c.time]==='done'||marks[c.time]==='later')return false;
     marks[c.time]='done';dirty=true;saveMarks();refreshMarks();refreshTools();
+    log('chapter shortcut completed',{video:id,start:c.time});
     return true;
   }
   function checkWatched(duration){
@@ -618,12 +620,17 @@
     let changed=false;
     chapters.forEach((c,i)=>{
       if(marks[c.time])return;
-      if(isWatched(coverage,c.time,chapters[i+1]?.time??duration)){marks[c.time]='done';dirty=true;changed=true;}
+      const end=chapters[i+1]?.time??duration;
+      if(isWatched(coverage,c.time,end)){
+        marks[c.time]='done';dirty=true;changed=true;
+        log('chapter auto completed',{video:id,start:c.time,end,title:c.title,coveredSeconds:Number(((end-c.time)*coverageFraction(coverage,c.time,end)).toFixed(3))});
+      }
     });
-    if(changed){saveMarks();refreshMarks();}
+    if(changed){saveMarks();refreshMarks();refreshTools();}
   }
   function collectPlayback(v){
-    if(!v||getId()!==markVideo||getId()!==id||ad()||!Number.isFinite(v.duration))return;
+    if(!v||v!==getVideo()||getId()!==markVideo||getId()!==id||ad()||reloadResume||!Number.isFinite(v.duration))return;
+    if(v.seeking){lastSample=null;return;}
     let actual;try{actual=player?.getVideoData?.()?.video_id;}catch{}
     if(actual&&actual!==id)return;
     const source=v.currentSrc||v.src||'';
@@ -633,7 +640,9 @@
     let ranges=[];
     if(source&&source!==blockedSource&&!resetPlaybackVideos.has(id)){
       try{for(let i=0;i<v.played.length;i++)ranges.push([Math.max(0,v.played.start(i)),Math.min(v.duration,v.played.end(i))]);}catch{}
-    }else if(!v.seeking&&lastSample){
+    }
+    // Empty/unavailable native played ranges must not disable actual playback tracking.
+    if(!ranges.length&&!v.seeking&&lastSample){
       const dt=(performance.now()-lastSample.now)/1000,advance=v.currentTime-lastSample.t;
       if(dt>=0&&dt<=2&&advance>0&&advance<=dt*lastSample.rate+0.12)ranges.push([lastSample.t,v.currentTime]);
     }
@@ -821,7 +830,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.14]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.15]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -977,10 +986,21 @@
     const nativeSegments=Array.from(nativeTrack?.querySelectorAll('.ytp-chapter-hover-container')||[]);
     return {video:id,currentTime:round(v?.currentTime),duration:round(duration),apiTime,apiDuration,paused:v?.paused,seeking:v?.seeking,playbackRate:v?.playbackRate,ad:!!ad(),skipDone:settings.skipDone,yellowMode:yellowTime!==null,chapter:{index,start:c?.time??null,end:round(end),title:c?.title??null,status:c?statusOf(c):null},expected:{playheadX:actualX,chapterStartX:predictedX(c?.time),chapterEndX:predictedX(end)},observed:{scrubberX,chapterMarkerX:mr?round(mr.left+mr.width/2):null,scrubberDeltaPx:scrubberX!==null&&actualX!==null?round(scrubberX-actualX):null},sliderAria:{now:track?.getAttribute('aria-valuenow'),max:track?.getAttribute('aria-valuemax')},playerClass:player?.className,fullscreen:!!document.fullscreenElement,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},hover:!!bar?.matches(':hover'),elements:{container:describe(bar),track:describe(track),overlay:describe(markers),overlayParent:describe(markers?.offsetParent),nativeTrack:describe(nativeTrack),scrubber:describe(scrubber),scrubberContainer:describe(player?.querySelector('.ytp-scrubber-container')),played:describe(player?.querySelector('.ytp-play-progress')),nearbyNativeSegments:nativeSegments.slice(Math.max(0,index-2),Math.max(0,index+3)).map(describe)},mapping:chapterLayout?'native-rectangles':'linear',mappedChapter:chapterLayout?.[index]??null,nativeSegmentCount:nativeSegments.length,nearbyChapters:chapters.slice(Math.max(0,index-2),Math.max(0,index+3)).map(c=>({time:c.time,title:c.title,status:statusOf(c)}))};
   }
+  function playbackSnapshot(){
+    const v=getVideo(),duration=v?.duration;
+    const round=n=>Number.isFinite(n)?Number(n.toFixed(3)):null;
+    const index=indexAt(v?.currentTime??0);
+    const nativePlayed=[];try{for(let i=0;i<v.played.length;i++)nativePlayed.push([round(v.played.start(i)),round(v.played.end(i))]);}catch{}
+    return {trackingMode:resetPlaybackVideos.has(id)?'after-reset-sampling':(!v?.currentSrc&&!v?.src)||(v?.currentSrc||v?.src)===blockedSource?'sampling':'native-with-sampling-fallback',reloadPending:!!reloadResume,nativePlayed,storedCoverage:coverage.map(r=>r.map(round)),chapters:chapters.map((c,i)=>{
+      const end=chapters[i+1]?.time??duration,length=end-c.time;
+      const watched=length*coverageFraction(coverage,c.time,end),mark=marks[c.time]||'';
+      return {start:c.time,end:round(end),title:c.title,current:i===index,mark,watchedSeconds:round(watched),missingSeconds:round(Math.max(0,length-watched)),percent:round(100*coverageFraction(coverage,c.time,end)),eligibleForAutomaticMark:!mark,complete:isWatched(coverage,c.time,end)};
+    })};
+  }
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.14',video:id,chapters:chapters.length,site:snapshot,events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.15',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
