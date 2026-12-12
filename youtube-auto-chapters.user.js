@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.15
+// @version      1.5.16
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -353,6 +353,30 @@
     if(tab&&Number.isFinite(tab.position)&&tab.position>=0)return tab.position;
     return Number.isFinite(local)&&local>=0?local:null;
   }
+  function reloadStartUrl(href,videoId,target){
+    if(!Number.isFinite(target)||target<0)return null;
+    const url=new URL(href);
+    if(url.pathname!=='/watch'||url.searchParams.get('v')!==videoId)return null;
+    url.searchParams.delete('start');
+    url.searchParams.delete('time_continue');
+    url.searchParams.set('t',String(Math.floor(target))+'s');
+    if(/^#(?:t=|start=)/i.test(url.hash))url.hash='';
+    return url.href;
+  }
+  function prepareReloadUrl(){
+    if(!reloadEligible||!initialWatchId||!settings.resumeReload)return;
+    let stored=null;
+    try{const x=JSON.parse(localStorage.getItem(storePrefix+initialWatchId)||'null');if(Number.isFinite(x?.position)&&x.position>=0)stored=x.position;}catch{}
+    armReloadResume(initialWatchId,stored);
+    if(!reloadResume)return;
+    try{
+      const before=location.href,after=reloadStartUrl(before,initialWatchId,reloadResume.target);
+      if(!after)return;
+      if(after!==before)history.replaceState(history.state,'',after);
+      reloadResume.urlPrepared=true;
+      log('reload startup timestamp',{video:initialWatchId,target:reloadResume.target,urlSeconds:Math.floor(reloadResume.target),changed:before!==after,readyState:document.readyState});
+    }catch(e){log('reload startup timestamp failed',{error:String(e)});}
+  }
   function armReloadResume(videoId,stored){
     if(!reloadEligible||videoId!==initialWatchId)return;
     reloadEligible=false;
@@ -376,20 +400,21 @@
   function processReloadResume(v,now=Date.now()){
     const r=reloadResume;if(!r)return false;
     if(r.video!==id||!settings.resumeReload){cancelReloadResume('navigation or disabled');return false;}
-    if(!validPositionVideo(v)||v.readyState<2)return true;
+    if(!validPositionVideo(v)||v.readyState<1)return true;
     if(r.target>=v.duration-0.25&&r.target>0){cancelReloadResume('video ended or duration changed');return false;}
     if(r.readyAt===null)r.readyAt=now;
-    // Allow YouTube to finish its own initial timestamp restoration.
-    if(v.seeking||now-r.readyAt<700)return true;
+    // Metadata is enough to seek. Do not wait for the wrong frame to begin playing.
+    if(v.seeking)return true;
     if(!r.attempts){
       r.attempts=1;r.sentAt=now;r.matchedAt=null;
-      if(Math.abs(v.currentTime-r.target)<=0.25){r.matchedAt=now;return true;}
+      if(Math.abs(v.currentTime-r.target)<=(r.urlPrepared?1:0.25)){r.matchedAt=now;log('reload initial position matched',{video:id,target:r.target,actual:v.currentTime});return true;}
+      log('reload early correction',{video:id,target:r.target,actual:v.currentTime,readyState:v.readyState});
       if(!seek(r.target,true,true)){cancelReloadResume('seek failed');return false;}
       return true;
     }
     const elapsed=Math.max(0,(now-r.sentAt)/1000);
     const tolerance=0.4+(v.paused?0:elapsed*Math.max(1,v.playbackRate||1));
-    const matches=v.currentTime>=r.target-0.4&&v.currentTime<=r.target+tolerance;
+    const matches=v.currentTime>=r.target-(r.urlPrepared?1:0.4)&&v.currentTime<=r.target+tolerance+(r.urlPrepared?1:0);
     if(matches){
       if(r.matchedAt===null)r.matchedAt=now;
       if(now-r.matchedAt>=800){
@@ -830,7 +855,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.15]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.16]',message,details);
   }
   let lastSeekRequest=null;
   function reportSeek(v){
@@ -1000,7 +1025,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.15',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.16',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1157,5 +1182,18 @@
   document.addEventListener('yt-navigate-finish',tick);
   document.addEventListener('fullscreenchange',()=>{hideHover();placeSidebar();});
   window.addEventListener('blur',hideHover);
+  // document-start: give the native player the correct start time before its own
+  // initialization. Keep the precise local value for the metadata-stage fallback.
+  prepareReloadUrl();
+  function earlyReloadEvent(e){
+    if(!reloadResume||e.target?.tagName!=='VIDEO'||getId()!==reloadResume.video)return;
+    const p=document.getElementById('movie_player');
+    if(!p||!p.contains(e.target))return;
+    if(id!==reloadResume.video||player!==p||markVideo!==reloadResume.video){tick();return;}
+    if(e.target!==getVideo()||ad())return;
+    if(e.type==='seeked')reportSeek(e.target);
+    processReloadResume(e.target);
+  }
+  for(const name of ['loadedmetadata','durationchange','loadeddata','play','playing','seeked'])document.addEventListener(name,earlyReloadEvent,true);
   setInterval(tick,500);tick();
 })();
