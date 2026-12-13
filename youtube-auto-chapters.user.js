@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.18
+// @version      1.5.19
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -277,7 +277,7 @@
   let id='', chapters=[], signature='', player=null, bar=null, panel=null, markers=null, tip=null, rows=[], active=-2;
   let mouseMove=null,mouseLeave=null;
   let chapterControl=null,sidePanel=null,sideRows=[],sideOpen=false,sideActive=-2,sideFocusPending=false,sideRevealIndex=-1;
-  let markVideo='',marks={},coverage=[],introSkips={},dirty=false,saveAt=0,markerDuration=0,mainFilter=null,sideFilter=null;
+  let markVideo='',marks={},coverage=[],introSkips={},rewatchCoverage={},dirty=false,saveAt=0,markerDuration=0,mainFilter=null,sideFilter=null;
   const storePrefix='yac:marks:v1:';
   let notes={},position=0,resumeAt=0,videoTitle='',chapterCatalog=[],positionAt=0,lastPositionSave=0,loopTime=null,loopPendingUntil=0,loopTarget=null;
   let settings={skipDone:false,progress:true,thumbs:true,markOnNext:true,resumeReload:true,chapterStartSkip:0},toolsViews=[];
@@ -317,9 +317,16 @@
     const n=skips[c.time]||0;
     return Number.isFinite(n)&&n>0&&n<=60&&end-c.time>=n+1?c.time+n:c.time;
   }
+  function cleanRewatchCoverage(x){
+    const out={};
+    for(const [k,v] of Object.entries(x||{})){
+      if(/^\d+(?:\.\d+)?$/.test(k)&&Number.isFinite(Number(k))&&Array.isArray(v))out[String(Number(k))]=mergeRanges(v).filter(r=>r[0]>=0);
+    }
+    return out;
+  }
   function sanitizeRecord(x){
     if(!x||typeof x!=='object')throw Error('Некорректная запись');
-    const clean={marks:{},introSkips:cleanIntroSkips(x.introSkips),coverage:mergeRanges(Array.isArray(x.coverage)?x.coverage:[]).filter(r=>r[0]>=0),notes:{},position:Number.isFinite(x.position)&&x.position>=0?x.position:0,title:typeof x.title==='string'?x.title.slice(0,500):'',chapters:[],updated:Number.isFinite(x.updated)?x.updated:0};
+    const clean={marks:{},introSkips:cleanIntroSkips(x.introSkips),rewatchCoverage:cleanRewatchCoverage(x.rewatchCoverage),coverage:mergeRanges(Array.isArray(x.coverage)?x.coverage:[]).filter(r=>r[0]>=0),notes:{},position:Number.isFinite(x.position)&&x.position>=0?x.position:0,title:typeof x.title==='string'?x.title.slice(0,500):'',chapters:[],updated:Number.isFinite(x.updated)?x.updated:0};
     for(const [k,v] of Object.entries(x.marks||{}))if(/^\d+(?:\.\d+)?$/.test(k)&&['done','later','new'].includes(v))clean.marks[k]=v;
     for(const [k,v] of Object.entries(x.notes||{}))if(/^\d+(?:\.\d+)?$/.test(k)&&typeof v==='string'&&v.trim())clean.notes[k]=v.slice(0,4000);
     if(Array.isArray(x.chapters))clean.chapters=x.chapters.filter(c=>c&&Number.isFinite(c.time)&&c.time>=0&&typeof c.title==='string').map(c=>({time:c.time,title:c.title.slice(0,500)}));
@@ -363,7 +370,7 @@
       saveMarks();const old=getRecords();
       for(const [key,incoming] of entries){
         const prev=old[key]?sanitizeRecord(old[key]):null;
-        const merged=prev?{...incoming,...prev,marks:{...incoming.marks,...prev.marks},notes:{...incoming.notes,...prev.notes},coverage:mergeRanges([...incoming.coverage,...prev.coverage]),introSkips:mergeIntroSkips(prev.introSkips,incoming.introSkips),chapters:prev.chapters.length?prev.chapters:incoming.chapters,title:prev.title||incoming.title,position:prev.position||incoming.position}:incoming;
+        const merged=prev?{...incoming,...prev,marks:{...incoming.marks,...prev.marks},notes:{...incoming.notes,...prev.notes},coverage:mergeRanges([...incoming.coverage,...prev.coverage]),introSkips:mergeIntroSkips(prev.introSkips,incoming.introSkips),rewatchCoverage:{...incoming.rewatchCoverage,...prev.rewatchCoverage},chapters:prev.chapters.length?prev.chapters:incoming.chapters,title:prev.title||incoming.title,position:prev.position||incoming.position}:incoming;
         localStorage.setItem(storePrefix+key,JSON.stringify(merged));
       }
       applySavedSettings(data.settings);
@@ -574,7 +581,7 @@
     const later=Object.values(marks).filter(x=>x==='later').length;
     if(!window.confirm('Сбросить отметки и прогресс только этого видео?\n\n'+(videoTitle||video)+'\nЗелёные: '+done+' · Жёлтые: '+later+'\n\nВсе главы станут непросмотренными. Заметки, настройки, текущая позиция и данные других видео сохранятся.'))return false;
     if(id!==video||markVideo!==video||getId()!==video)return false;
-    marks={};coverage=[];introSkips={};lastSeekRequest=null;dirty=true;
+    marks={};coverage=[];introSkips={};rewatchCoverage={};lastSeekRequest=null;dirty=true;
     resetPlaybackVideos.add(video);
     lastSample=null;playedSignature='';
     const v=getVideo(),source=v?.currentSrc||v?.src||'';
@@ -657,17 +664,17 @@
   let trackedVideo=null,lastSample=null,playedKey='',playedSignature='',blockedSource='',hadAd=false,thumbSpec='',thumbMap=new Map(),initialId='';
   function saveMarks(){
     if(!dirty||!markVideo)return;
-    try{localStorage.setItem('yac:marks:v1:'+markVideo,JSON.stringify({marks,coverage,introSkips,notes,position,title:videoTitle,chapters:chapterCatalog,updated:Date.now()}));dirty=false;saveAt=Date.now();}
+    try{localStorage.setItem('yac:marks:v1:'+markVideo,JSON.stringify({marks,coverage,introSkips,rewatchCoverage,notes,position,title:videoTitle,chapters:chapterCatalog,updated:Date.now()}));dirty=false;saveAt=Date.now();}
     catch(e){if(Date.now()-saveAt>10000){saveAt=Date.now();log('storage unavailable',{error:String(e)});}}
   }
   function loadMarks(videoId){
     if(markVideo===videoId)return;
-    saveMarks();markVideo=videoId;marks={};coverage=[];introSkips={};notes={};position=resumeAt=0;videoTitle='';chapterCatalog=[];loopTime=null;loopPendingUntil=0;dirty=false;lastSample=null;playedKey=playedSignature=blockedSource='';hadAd=false;saveAt=Date.now();
+    saveMarks();markVideo=videoId;marks={};coverage=[];introSkips={};rewatchCoverage={};notes={};position=resumeAt=0;videoTitle='';chapterCatalog=[];loopTime=null;loopPendingUntil=0;dirty=false;lastSample=null;playedKey=playedSignature=blockedSource='';hadAd=false;saveAt=Date.now();
     try{
       const data=JSON.parse(localStorage.getItem('yac:marks:v1:'+videoId)||'{}');
       for(const [k,v] of Object.entries(data.marks||{}))if(/^\d+(?:\.\d+)?$/.test(k)&&['done','later','new'].includes(v))marks[k]=v;
       if(Array.isArray(data.coverage))coverage=mergeRanges(data.coverage);
-      const record=sanitizeRecord(data);introSkips=record.introSkips;notes=record.notes;position=resumeAt=record.position;videoTitle=record.title;chapterCatalog=record.chapters;
+      const record=sanitizeRecord(data);introSkips=record.introSkips;rewatchCoverage=record.rewatchCoverage;notes=record.notes;position=resumeAt=record.position;videoTitle=record.title;chapterCatalog=record.chapters;
       armReloadResume(videoId,Number.isFinite(data.position)?record.position:null);
     }catch(e){log('storage read failed',{error:String(e)});}
   }
@@ -675,13 +682,19 @@
   function markChapter(c,kind){
     if(!c||getId()!==markVideo)return;
     marks[c.time]=statusOf(c)===kind?'new':kind;
+    delete rewatchCoverage[c.time];
+    if(marks[c.time]==='new'){
+      delete introSkips[c.time];
+      // Do not immediately restore a removed mark from historical played ranges.
+      const v=getVideo();lastSample=validPositionVideo(v)&&!v.paused&&!v.seeking&&!v.ended&&!reloadResume?{t:v.currentTime,now:performance.now(),rate:v.playbackRate}:null;
+    }
     log('chapter manually marked',{video:id,start:c.time,status:marks[c.time]});
     dirty=true;saveMarks();refreshMarks();refreshTools();
   }
   function completeChapter(c){
     // A deliberate bookmark must survive every automatic/shortcut completion.
     if(!c||getId()!==markVideo||marks[c.time]==='done'||marks[c.time]==='later')return false;
-    marks[c.time]='done';dirty=true;saveMarks();refreshMarks();refreshTools();
+    marks[c.time]='done';delete rewatchCoverage[c.time];dirty=true;saveMarks();refreshMarks();refreshTools();
     log('chapter shortcut completed',{video:id,start:c.time});
     return true;
   }
@@ -689,15 +702,31 @@
     if(!Number.isFinite(duration))return;
     let changed=false;
     chapters.forEach((c,i)=>{
-      if(marks[c.time])return;
+      const mark=marks[c.time];
+      if(mark==='done'||mark==='later')return;
       const end=chapters[i+1]?.time??duration;
       const requiredStart=completionStart(c,end,introSkips);
-      if(isWatched(coverage,requiredStart,end)){
-        marks[c.time]='done';dirty=true;changed=true;
-        log('chapter auto completed',{video:id,start:c.time,end,title:c.title,introSkipped:requiredStart-c.time,coveredSeconds:Number(((end-c.time)*coverageFraction(coverage,c.time,end)).toFixed(3))});
+      const watched=mark==='new'?(rewatchCoverage[c.time]||[]):coverage;
+      if(isWatched(watched,requiredStart,end)){
+        marks[c.time]='done';delete rewatchCoverage[c.time];dirty=true;changed=true;
+        log('chapter auto completed',{video:id,start:c.time,end,title:c.title,rewatched:mark==='new',introSkipped:requiredStart-c.time,coveredSeconds:Number(((end-c.time)*coverageFraction(coverage,c.time,end)).toFixed(3))});
       }
     });
     if(changed){saveMarks();refreshMarks();refreshTools();}
+  }
+  function addRewatchSample(sample,duration){
+    if(!sample)return false;
+    let changed=false;
+    for(let i=0;i<chapters.length;i++){
+      const c=chapters[i];if(marks[c.time]!=='new')continue;
+      const end=chapters[i+1]?.time??duration;
+      const a=Math.max(c.time,sample[0]),b=Math.min(end,sample[1]);
+      if(!(b>a))continue;
+      const before=rewatchCoverage[c.time]||[];
+      const after=mergeRanges([...before,[a,b]]);
+      if(JSON.stringify(before)!==JSON.stringify(after)){rewatchCoverage[c.time]=after;changed=true;}
+    }
+    return changed;
   }
   function collectPlayback(v){
     if(!v||v!==getVideo()||getId()!==markVideo||getId()!==id||ad()||reloadResume||!Number.isFinite(v.duration))return;
@@ -712,14 +741,20 @@
     if(source&&source!==blockedSource&&!resetPlaybackVideos.has(id)){
       try{for(let i=0;i<v.played.length;i++)ranges.push([Math.max(0,v.played.start(i)),Math.min(v.duration,v.played.end(i))]);}catch{}
     }
-    // Empty/unavailable native played ranges must not disable actual playback tracking.
-    if(!ranges.length&&!v.seeking&&lastSample){
+    // Fresh continuous samples are required for manually cleared chapters,
+    // since HTMLMediaElement.played also contains playback before the mark was cleared.
+    let sample=null;
+    if(lastSample){
       const dt=(performance.now()-lastSample.now)/1000,advance=v.currentTime-lastSample.t;
-      if(dt>=0&&dt<=2&&advance>0&&advance<=dt*lastSample.rate+0.12)ranges.push([lastSample.t,v.currentTime]);
+      if(dt>=0&&dt<=2&&advance>0&&advance<=dt*lastSample.rate+0.12)sample=[lastSample.t,v.currentTime];
     }
+    if(!ranges.length&&sample)ranges.push(sample);
+    const rewatched=addRewatchSample(sample,v.duration);
     if(!v.paused&&!v.seeking&&!v.ended)lastSample={t:v.currentTime,now:performance.now(),rate:v.playbackRate};else lastSample=null;
     const sig=JSON.stringify(ranges);
     if(ranges.length&&sig!==playedSignature){playedSignature=sig;coverage=mergeRanges([...coverage,...ranges]);dirty=true;checkWatched(v.duration);refreshChapterProgress();}
+    else if(rewatched){dirty=true;checkWatched(v.duration);}
+    if(rewatched)dirty=true;
     if(dirty&&Date.now()-saveAt>3000)saveMarks();
   }
   function playbackEvent(e){
@@ -901,7 +936,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.18]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.19]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1080,14 +1115,15 @@
       const end=chapters[i+1]?.time??duration,length=end-c.time;
       const watched=length*coverageFraction(coverage,c.time,end),mark=marks[c.time]||'';
       const requiredStart=completionStart(c,end,introSkips),requiredLength=end-requiredStart;
-      const requiredWatched=requiredLength*coverageFraction(coverage,requiredStart,end);
-      return {start:c.time,end:round(end),title:c.title,current:i===index,mark,watchedSeconds:round(watched),missingSeconds:round(Math.max(0,length-watched)),percent:round(100*coverageFraction(coverage,c.time,end)),introSkippedSeconds:round(requiredStart-c.time),remainingRequiredSeconds:round(Math.max(0,requiredLength-requiredWatched)),eligibleForAutomaticMark:!mark,fullyWatched:isWatched(coverage,c.time,end),complete:isWatched(coverage,requiredStart,end)};
+      const effectiveCoverage=mark==='new'?(rewatchCoverage[c.time]||[]):coverage;
+      const requiredWatched=requiredLength*coverageFraction(effectiveCoverage,requiredStart,end);
+      return {start:c.time,end:round(end),title:c.title,current:i===index,mark,watchedSeconds:round(watched),missingSeconds:round(Math.max(0,length-watched)),percent:round(100*coverageFraction(coverage,c.time,end)),introSkippedSeconds:round(requiredStart-c.time),remainingRequiredSeconds:round(Math.max(0,requiredLength-requiredWatched)),eligibleForAutomaticMark:mark!=='done'&&mark!=='later',rewatchRequired:mark==='new',rewatchSeconds:mark==='new'?round(length*coverageFraction(effectiveCoverage,c.time,end)):null,fullyWatched:isWatched(coverage,c.time,end),complete:isWatched(effectiveCoverage,requiredStart,end)};
     })};
   }
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.18',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.19',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
