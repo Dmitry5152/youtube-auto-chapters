@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.19
+// @version      1.5.20
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -418,7 +418,7 @@
     let tab=null;try{tab=JSON.parse(sessionStorage.getItem(resumeKey(videoId))||'null');}catch{}
     const target=chooseResumePosition(stored,tab);
     if(target===null)return;
-    reloadResume={video:videoId,target,readyAt:null,attempts:0,sentAt:0,matchedAt:null};
+    reloadResume={video:videoId,target,readyAt:null,attempts:0,sentAt:0,matchedAt:null,matchedTime:null,failed:false};
     log('reload resume armed',{video:videoId,target,source:tab?'tab':'local'});
   }
   function cancelReloadResume(reason){
@@ -431,34 +431,57 @@
     try{const actual=player?.getVideoData?.()?.video_id;if(actual&&actual!==id)return false;}catch{}
     return true;
   }
+  function restartReloadResume(v){
+    const r=reloadResume;if(!r)return false;
+    Object.assign(r,{readyAt:null,attempts:0,sentAt:0,matchedAt:null,matchedTime:null,failed:false});
+    log('reload manual retry',{video:r.video,target:r.target});
+    return processReloadResume(v);
+  }
   function processReloadResume(v,now=Date.now()){
     const r=reloadResume;if(!r)return false;
     if(r.video!==id||!settings.resumeReload){cancelReloadResume('navigation or disabled');return false;}
     if(!validPositionVideo(v)||v.readyState<1)return true;
     if(r.target>=v.duration-0.25&&r.target>0){cancelReloadResume('video ended or duration changed');return false;}
     if(r.readyAt===null)r.readyAt=now;
-    // Metadata is enough to seek. Do not wait for the wrong frame to begin playing.
-    if(v.seeking)return true;
-    if(!r.attempts){
-      r.attempts=1;r.sentAt=now;r.matchedAt=null;
-      if(Math.abs(v.currentTime-r.target)<=(r.urlPrepared?1:0.25)){r.matchedAt=now;log('reload initial position matched',{video:id,target:r.target,actual:v.currentTime});return true;}
-      log('reload early correction',{video:id,target:r.target,actual:v.currentTime,readyState:v.readyState});
-      if(!seek(r.target,true,true)){cancelReloadResume('seek failed');return false;}
+    // Keep the intended time protected until it has actually been restored.
+    const giveUp=()=>{
+      if(!r.failed){
+        r.failed=true;resumeAt=r.target;
+        log('reload restoration pending manual retry',{video:id,target:r.target,actual:v.currentTime,attempts:r.attempts});
+        refreshTools();
+      }
       return true;
-    }
+    };
+    if(v.seeking)return now-r.readyAt>=20000?giveUp():true;
     const elapsed=Math.max(0,(now-r.sentAt)/1000);
-    const tolerance=0.4+(v.paused?0:elapsed*Math.max(1,v.playbackRate||1));
-    const matches=v.currentTime>=r.target-(r.urlPrepared?1:0.4)&&v.currentTime<=r.target+tolerance+(r.urlPrepared?1:0);
-    if(matches){
-      if(r.matchedAt===null)r.matchedAt=now;
-      if(now-r.matchedAt>=800){
+    const tolerance=0.4+(r.urlPrepared?0.65:0);
+    const matches=r.matchedAt===null
+      ?v.currentTime>=r.target-tolerance&&v.currentTime<=r.target+tolerance+(r.attempts&&!v.paused?Math.min(elapsed,2)*Math.max(1,v.playbackRate||1):0)
+      :v.currentTime>=r.matchedTime-0.4&&v.currentTime<=r.matchedTime+tolerance+Math.max(0,(now-r.matchedAt)/1000)*Math.max(1,v.playbackRate||1);
+    if(matches&&v.readyState>=2){
+      if(r.matchedAt===null){
+        r.matchedAt=now;r.matchedTime=v.currentTime;
+        log('reload position matched',{video:id,target:r.target,actual:v.currentTime,attempts:r.attempts});
+      }
+      if(now-r.matchedAt>=2000){
         cancelReloadResume('restored');resumeAt=0;updatePosition(v,true);refreshTools();return false;
       }
-    }else{
-      r.matchedAt=null;
-      if(now-r.sentAt>=1000&&r.attempts<2){r.attempts++;r.sentAt=now;if(!seek(r.target,true,true)){cancelReloadResume('retry failed');return false;}}
-      else if(now-r.sentAt>=2500){cancelReloadResume('native position conflict');return false;}
+      return true;
     }
+    if(!matches&&r.matchedAt!==null){
+      log('reload position overridden',{video:id,target:r.target,actual:v.currentTime});
+      r.matchedAt=null;r.matchedTime=null;
+    }
+    if(r.failed)return true;
+    if(now-r.readyAt>=20000)return giveUp();
+    if(matches)return true;
+    if(r.attempts>=5)return now-r.sentAt>=2500?giveUp():true;
+    // The first seek can happen at metadata. Retry via the player API once
+    // YouTube has applied its stale resume position.
+    if(r.attempts&&now-r.sentAt<(v.readyState>=2?250:1200))return true;
+    r.attempts++;r.sentAt=now;
+    log(r.attempts===1?'reload early correction':'reload retry',{video:id,target:r.target,actual:v.currentTime,readyState:v.readyState,attempt:r.attempts,method:r.attempts%2===0?'player.seekTo':'currentTime'});
+    if(!seek(r.target,true,true,null,r.attempts%2===0))log('reload attempt failed',{video:id,attempt:r.attempts});
     return true;
   }
   function updatePosition(v,force=false){
@@ -601,7 +624,7 @@
   function makeTools(){
     const root=document.createElement('div'),line=document.createElement('div'),prefs=document.createElement('div');
     line.className='yac-tools';prefs.className='yac-settings';prefs.hidden=true;
-    const resume=button('','Вернуться к позиции предыдущего сеанса',()=>{if(resumeAt>0){seek(resumeAt);resumeAt=0;refreshTools();}});resume.className='yac-resume';
+    const resume=button('','Вернуться к позиции предыдущего сеанса',()=>{if(reloadResume){restartReloadResume(getVideo());return;}if(resumeAt>0){seek(resumeAt);resumeAt=0;refreshTools();}});resume.className='yac-resume';
     const loop=button('↻ Повтор','Зациклить текущий фрагмент',toggleLoop);
     const skip=button('Пропуск ✓','Пропускать просмотренные главы при переходе вперёд',()=>{settings.skipDone=!settings.skipDone;saveSettings();refreshTools();});
     const yellow=button('★ Только жёлтые','Воспроизводить только отложенные главы по порядку',toggleYellow);yellow.className='yac-yellow';
@@ -646,7 +669,7 @@
     resetLine.append(reset);
     prefs.append(actions,file,txt,resetLine,library);root.append(line,message,prefs);
     function update(){
-      resume.hidden=!(resumeAt>0);resume.textContent='▶ Продолжить '+fmt(resumeAt);
+      resume.hidden=!(resumeAt>0)&&!reloadResume?.failed;resume.textContent='▶ Продолжить '+fmt(reloadResume?.target??resumeAt);
       loop.setAttribute('aria-pressed',String(loopTime!==null));loop.textContent=loopTime===null?'↻ Повтор':'↻ '+fmt(loopTime);
       skip.setAttribute('aria-pressed',String(settings.skipDone));
       const count=chapters.filter(c=>statusOf(c)==='later').length;
@@ -779,8 +802,13 @@
   window.addEventListener('beforeunload',flushPosition);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)flushPosition();});
   // A deliberate user seek wins over a pending startup restore.
-  window.addEventListener('pointerdown',e=>{if(reloadResume&&e.isTrusted&&player?.contains(e.target))cancelReloadResume('user pointer');},true);
-  window.addEventListener('keydown',e=>{if(reloadResume&&e.isTrusted&&(['ArrowLeft','ArrowRight','Home','End','KeyJ','KeyL'].includes(e.code)||/^Digit[0-9]$/.test(e.code)))cancelReloadResume('user key');},true);
+  window.addEventListener('pointerdown',e=>{if(reloadResume&&e.isTrusted&&e.button===0&&player?.contains(e.target)&&e.target?.closest?.('.ytp-progress-bar-container,.ytp-progress-bar'))cancelReloadResume('user progress seek');},true);
+  window.addEventListener('keydown',e=>{
+    if(!reloadResume||!e.isTrusted||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)return;
+    const path=e.composedPath?.()||[e.target];
+    if(path.some(el=>el instanceof Element&&(el.isContentEditable||el.matches('input,textarea,select,[role="textbox"],button'))))return;
+    if(['ArrowLeft','ArrowRight','Home','End','KeyJ','KeyL'].includes(e.code)||/^Digit[0-9]$/.test(e.code))cancelReloadResume('user seek key');
+  },true);
   function refreshChapterProgress(){
     for(const row of [...rows,...sideRows]){
       const i=Number(row.dataset.index),c=chapters[i];if(!c)continue;
@@ -936,7 +964,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.19]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.20]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -960,7 +988,7 @@
     const seekVideo=id;
     requestAnimationFrame(()=>{if(id===seekVideo){try{syncBarGeometry();const g=geometrySnapshot();log('seek geometry',{video:id,target:r.target,currentTime:g.currentTime,chapter:g.chapter,expected:g.expected,observed:g.observed,mapping:g.mapping,mappedChapter:g.mappedChapter,sliderAria:g.sliderAria,apiTime:g.apiTime,apiDuration:g.apiDuration,track:g.elements.track,overlay:g.elements.overlay});}catch{}}});
   }
-  function seek(t,keepLoop=false,restoring=false,introStart=null){
+  function seek(t,keepLoop=false,restoring=false,introStart=null,preferApi=false){
     const v=getVideo();if(!v||ad())return false;
     if(!restoring)cancelReloadResume('explicit chapter seek');
     lastSample=null;
@@ -971,7 +999,10 @@
     lastSeekRequest={video:id,target:t,method:'currentTime',introStart};
     try {
       // Exact HTML media time, not YouTube's native chapter-aware seek helper.
-      v.currentTime=t;
+      if(preferApi&&typeof player?.seekTo==='function'){
+        lastSeekRequest.method='player.seekTo';
+        try{player.seekTo(t,true);}catch{lastSeekRequest.method='currentTime';v.currentTime=t;}
+      }else v.currentTime=t;
     } catch(e) {
       try {
         if(typeof player?.seekTo!=='function')throw e;
@@ -1111,7 +1142,7 @@
     const round=n=>Number.isFinite(n)?Number(n.toFixed(3)):null;
     const index=indexAt(v?.currentTime??0);
     const nativePlayed=[];try{for(let i=0;i<v.played.length;i++)nativePlayed.push([round(v.played.start(i)),round(v.played.end(i))]);}catch{}
-    return {chapterStartSkip:settings.chapterStartSkip,trackingMode:resetPlaybackVideos.has(id)?'after-reset-sampling':(!v?.currentSrc&&!v?.src)||(v?.currentSrc||v?.src)===blockedSource?'sampling':'native-with-sampling-fallback',reloadPending:!!reloadResume,nativePlayed,storedCoverage:coverage.map(r=>r.map(round)),chapters:chapters.map((c,i)=>{
+    return {chapterStartSkip:settings.chapterStartSkip,trackingMode:resetPlaybackVideos.has(id)?'after-reset-sampling':(!v?.currentSrc&&!v?.src)||(v?.currentSrc||v?.src)===blockedSource?'sampling':'native-with-sampling-fallback',reloadPending:!!reloadResume,reloadState:reloadResume?{...reloadResume}:null,nativePlayed,storedCoverage:coverage.map(r=>r.map(round)),chapters:chapters.map((c,i)=>{
       const end=chapters[i+1]?.time??duration,length=end-c.time;
       const watched=length*coverageFraction(coverage,c.time,end),mark=marks[c.time]||'';
       const requiredStart=completionStart(c,end,introSkips),requiredLength=end-requiredStart;
@@ -1123,7 +1154,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.19',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.20',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
