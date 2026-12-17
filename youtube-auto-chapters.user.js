@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.20
+// @version      1.5.21
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -18,7 +18,11 @@
     for (const line of String(raw || '').split(/\r?\n/)) {
       const s = line.trim();
       if (!s) continue;
-      const m = s.match(/^(?:[-•*]\s*)?\[?((?:\d{1,3}:)?\d{1,3}:\d{2})\]?(?:\(https?:\/\/[^)]+\))?\s*(?:[-–—:|]\s*)?(.*)$/);
+      let m = s.match(/^(?:[-•*]\s*)?\[?((?:\d{1,3}:)?\d{1,3}:\d{2})\]?(?:\(https?:\/\/[^)]+\))?\s*(?:[-–—:|]\s*)?(.*)$/);
+      if (!m && !/https?:\/\//i.test(s)) {
+        const tail = s.match(/^(?:[-•*]\s*)?(.+?)\s+(?:[-–—|]\s*)?\[?((?:\d{1,3}:)?\d{1,3}:\d{2})\]?$/);
+        if (tail) m = [s, tail[2], tail[1]];
+      }
       if (!m) {
         if (s.length < 100 && /\p{Lu}/u.test(s) && s === s.toUpperCase() && !/https?:/i.test(s)) group = s;
         continue;
@@ -964,7 +968,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.20]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.21]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1154,7 +1158,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.20',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.21',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
