@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.21
+// @version      1.5.22
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -968,7 +968,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.21]',message,details);
+    console.info('[YouTube Auto Chapters 1.5.22]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1158,7 +1158,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.21',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.5.22',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1328,5 +1328,69 @@
     processReloadResume(e.target);
   }
   for(const name of ['loadedmetadata','durationchange','loadeddata','play','playing','seeked'])document.addEventListener(name,earlyReloadEvent,true);
+  // Playlist badges use the same video IDs as chapter progress.
+  const playlistManual='yac:playlist:done:';
+  const playlistRow='ytd-playlist-video-renderer,ytd-playlist-panel-video-renderer,yt-lockup-view-model';
+  const badgeCache=new WeakMap();
+  function playlistStatus(data,manual){
+    const marks=data?.marks||{}, list=Array.isArray(data?.chapters)?data.chapters:[];
+    const done=list.filter(c=>marks[c?.time]==='done').length;
+    const later=Object.values(marks).filter(x=>x==='later').length;
+    const time=Number(data?.position)||0;
+    const started=time>0||data?.coverage?.length||Object.keys(marks).length||Object.keys(data?.notes||{}).length;
+    const complete=list.length>=2&&done===list.length;
+    const count=list.length>=2?done+'/'+list.length:'';
+    const detail=[count?'Готово глав '+count:'',later?'На потом '+later:'',time>0?'Позиция '+fmt(time):''].filter(Boolean).join(' · ');
+    if(manual||complete)return ['done','✓ Готово',detail];
+    if(!started)return ['new','Не начато',''];
+    if(later&&!done&&!time&&!data?.coverage?.length)return ['later','На потом',detail];
+    return ['started','▶ '+(count|| (time>0?fmt(time):'Начато'))+(later?' ★':''),detail];
+  }
+  function refreshPlaylists(){
+    const page=location.pathname==='/playlist', watch=location.pathname==='/watch'&&new URLSearchParams(location.search).has('list');
+    if(!page&&!watch)return;
+    const selector=page?'ytd-playlist-video-renderer, ytd-playlist-video-list-renderer yt-lockup-view-model':'ytd-playlist-panel-video-renderer, ytd-playlist-panel-renderer yt-lockup-view-model';
+    for(const row of document.querySelectorAll(selector)){
+      if(row.parentElement?.closest(playlistRow))continue;
+      const link=row.querySelector('a[href*="watch?"]');
+      const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
+      let b=row.querySelector('.yac-playlist-badge');
+      if(!key){b?.remove();continue;}
+      let raw,manual;
+      try{raw=localStorage.getItem(storePrefix+key);manual=localStorage.getItem(playlistManual+key)==='1';}catch{continue;}
+      const old=badgeCache.get(row);
+      if(b&&old?.button===b&&old.key===key&&old.raw===raw&&old.manual===manual)continue;
+      let data;
+      try{data=JSON.parse(raw);}catch{data=null;}
+      const [state,label,detail]=playlistStatus(data,manual);
+      if(!b){
+        b=document.createElement('button');b.type='button';b.className='yac-playlist-badge';
+        if(getComputedStyle(row).position==='static')row.style.position='relative';
+        b.style.cssText='position:absolute;top:5px;left:5px;z-index:5;padding:3px 6px;border:1px solid #ffffff55;border-radius:6px;color:white;font:600 11px/14px system-ui;cursor:pointer;box-shadow:0 1px 3px #0005';
+        b.onclick=e=>{
+          e.preventDefault();e.stopPropagation();
+          const item=b.dataset.video;
+          if(!row.querySelector('a[href*="watch?"]')?.href.includes('v='+item))return;
+          try{
+            if(localStorage.getItem(playlistManual+item)==='1')localStorage.removeItem(playlistManual+item);
+            else if(b.dataset.state!=='done')localStorage.setItem(playlistManual+item,'1');
+            refreshPlaylists();
+          }catch(err){log('playlist storage failed',{error:String(err)});}
+        };
+        row.append(b);
+        const thumb=row.querySelector('ytd-thumbnail,yt-thumbnail-view-model,#thumbnail');
+        if(thumb&&thumb.offsetWidth)b.style.left=Math.max(5,Math.round(thumb.getBoundingClientRect().left-row.getBoundingClientRect().left)+4)+'px';
+      }
+      b.dataset.video=key;b.dataset.state=state;
+      b.style.background={done:'#12633c',started:'#1356a4',new:'#34373e',later:'#855600'}[state];
+      b.textContent=label;b.style.cursor=state==='done'&&!manual?'default':'pointer';
+      b.title=[detail,manual?'Снять ручную отметку':state==='done'?'Все главы отмечены':'Отметить видео готовым'].filter(Boolean).join('\n');
+      b.setAttribute('aria-label',label+'. '+b.title);
+      badgeCache.set(row,{key,raw,manual,button:b});
+    }
+  }
+  setInterval(refreshPlaylists,1500);
+  document.addEventListener('yt-navigate-finish',refreshPlaylists);
+  window.addEventListener('storage',e=>{if(e.key?.startsWith(playlistManual))refreshPlaylists();});
   setInterval(tick,500);tick();
 })();
