@@ -1,6 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {category, parseLabels} = require('./youtube-auto-chapters.user.js');
+const {category, parseLabels, watchJson} = require('./youtube-auto-chapters.user.js');
+
+test('watch page recovery reads only JSON and handles braces in descriptions', () => {
+  const data = {videoDetails:{shortDescription:'0:00 "}"\n0:20 Box {1}'}};
+  const html = '<script>var ytInitialPlayerResponse = '+JSON.stringify(data)+'; other();</script>';
+  assert.deepEqual(watchJson(html,'ytInitialPlayerResponse'),data);
+  assert.equal(watchJson(html,'ytInitialData'),null);
+  assert.equal(watchJson('ytInitialData = {invalid}', 'ytInitialData'),null);
+});
 
 test('collectibles share a category across different chapter and item numbers', () => {
   for (const name of ['1 (Стручки семян 1/19)', '3 (Стручки семян 2/19)', 'Стручки семян 3 из 19']) {

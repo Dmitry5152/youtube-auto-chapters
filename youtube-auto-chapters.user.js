@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.6.0
+// @version      1.6.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -173,7 +173,7 @@
     return out;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-labels{box-sizing:border-box;width:min(680px,94vw);padding:22px;border:none;border-radius:16px;background:var(--yt-spec-base-background,#202124);color:var(--yt-spec-text-primary,#fff);font:14px/1.5 system-ui}
@@ -183,9 +183,6 @@
     #yac-labels textarea{width:100%;height:40vh;box-sizing:border-box;background:#8881;color:inherit;border:1px solid #8888;border-radius:8px;padding:10px;font:14px/1.7 monospace}
     #yac-labels button,.yac-playlist-edit{border:0;border-radius:18px;padding:8px 12px;margin:4px;background:#8883;color:var(--yt-spec-text-primary,#fff);font:500 13px system-ui;cursor:pointer}
     #yac-labels button:last-child{background:#2463cc;color:white}
-    [data-yac-name]{font-size:0!important}
-    [data-yac-name] *{font-size:0!important}
-    [data-yac-name]::before{content:attr(data-yac-name);font:500 14px/1.4 Roboto,Arial,sans-serif}
     .yac-filters select{flex:1;min-width:100px;max-width:100%;padding:5px;border:1px solid #8886;border-radius:8px;background:var(--yt-spec-base-background,#fff);color:var(--yt-spec-text-primary,#111);font:13px system-ui}
     #yac-markers{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:35;overflow:visible}
     /* Always draw boundaries above colored status overlays, including at rest. */
@@ -888,6 +885,7 @@
   function nativeChapterData(){
     const flexy=document.querySelector('ytd-watch-flexy'),roots=[];
     if(flexy?.getAttribute('video-id')===id)roots.push(flexy.data?.response,flexy.data);
+    if(recovery?.videoId===id&&recovery.data)roots.push(recovery.data);
     const initial=window.ytInitialData;
     if(initial?.currentVideoEndpoint?.watchEndpoint?.videoId===id || (!initialId&&window.ytInitialPlayerResponse?.videoDetails?.videoId===id)){initialId=id;roots.push(initial);}
     else if(initialId===id)roots.push(initial);
@@ -1092,23 +1090,79 @@
   const getId=()=>location.pathname==='/watch' ? new URLSearchParams(location.search).get('v') || '' : '';
   const getVideo=()=>player?.querySelector('video.html5-main-video') || player?.querySelector('video');
   const ad=()=>player?.classList.contains('ad-showing') || player?.classList.contains('ad-interrupting');
-  function rawDescription(videoId,p) {
-    for(const source of [()=>p?.getPlayerResponse?.(),()=>window.ytInitialPlayerResponse]) {
-      try {const d=source()?.videoDetails; if(d?.videoId===videoId && d.shortDescription) return d.shortDescription;} catch {}
+  // A playlist transition may expose only the abbreviated description.
+  // Read JSON only, never execute scripts from the standalone watch page.
+  function watchJson(html,name){
+    const match=new RegExp('\\b'+name+'\\s*=\\s*\\{').exec(html);
+    if(!match)return null;
+    const start=match.index+match[0].length-1;
+    let depth=0,quoted=false;
+    for(let i=start;i<html.length;i++){
+      const ch=html[i];
+      if(quoted&&ch==='\\'){i++;continue;}
+      if(ch==='"')quoted=!quoted;
+      if(quoted)continue;
+      if(ch==='{')depth++;
+      if(ch==='}'&&!--depth){
+        try{return JSON.parse(html.slice(start,i+1));}catch{return null;}
+      }
     }
-    const flexy=document.querySelector('ytd-watch-flexy');
-    if (!flexy || flexy.getAttribute('video-id')!==videoId) return '';
-    for(const sel of ['#description-inline-expander yt-attributed-string','#description-inline-expander #expanded','#description ytd-text-inline-expander','#description yt-formatted-string']) {
-      const el=flexy.querySelector(sel); if(el?.textContent?.trim()) {const candidates=[el.innerText,el.textContent].filter(Boolean);return candidates.sort((a,b)=>parse(b).length-parse(a).length)[0];}
+    return null;
+  }
+  let recovery=null;
+  function recoverPlaylist(videoId,missing){
+    if(recovery?.videoId!==videoId)recovery=null;
+    if(!missing||!new URLSearchParams(location.search).has('list'))return;
+    recovery??={videoId,since:Date.now()};
+    const state=recovery;
+    if(state.started||Date.now()-state.since<3500)return;
+    state.started=true;
+    fetch('/watch?v='+encodeURIComponent(videoId),{credentials:'omit',redirect:'error'})
+      .then(r=>r.ok?r.text():'').then(html=>{
+        if(state!==recovery||getId()!==videoId)return;
+        const details=watchJson(html,'ytInitialPlayerResponse')?.videoDetails;
+        if(details?.videoId===videoId)state.description=details.shortDescription;
+        const data=watchJson(html,'ytInitialData');
+        if(data?.currentVideoEndpoint?.watchEndpoint?.videoId===videoId)state.data=data;
+      }).catch(e=>log('playlist chapter recovery failed',{videoId,error:String(e)}));
+  }
+  function descriptionChapters(videoId,p,duration){
+    const flexy=p.closest('ytd-watch-flexy')||document.querySelector('ytd-watch-flexy');
+    const current=flexy?.getAttribute('video-id')===videoId;
+    let best=[];
+    function consider(text){
+      if(!text)return;
+      const parsed=parse(text).filter(c=>c.time<duration);
+      if(parsed.length>best.length)best=parsed;
     }
-    return '';
+    for(const source of [()=>p.getPlayerResponse?.(),()=>flexy?.data?.playerResponse,()=>window.ytInitialPlayerResponse]){
+      try{
+        const details=source()?.videoDetails;
+        if(details?.videoId===videoId)consider(details.shortDescription);
+      }catch{}
+    }
+    if(recovery?.videoId===videoId)consider(recovery.description);
+    if(best.length>=2||!current)return best;
+    const response=flexy.data?.response||flexy.data;
+    const endpoint=response?.currentVideoEndpoint?.watchEndpoint?.videoId;
+    if(endpoint&&endpoint!==videoId)return best;
+    for(const item of response?.contents?.twoColumnWatchNextResults?.results?.results?.contents||[]){
+      const info=item.videoSecondaryInfoRenderer;
+      consider(info?.attributedDescription?.content||info?.description?.runs?.map(r=>r.text).join(''));
+    }
+    if(best.length>=2)return best;
+    for(const el of flexy.querySelectorAll('#description-inline-expander yt-attributed-string,#description-inline-expander #expanded,#description ytd-text-inline-expander,#description yt-formatted-string')){
+      consider(el.textContent);
+      if(el.innerText!==el.textContent)consider(el.innerText);
+    }
+    return best;
   }
   function indexAt(t) {let lo=0,hi=chapters.length;while(lo<hi){const mid=(lo+hi)>>1;if(chapters[mid].time<=t)lo=mid+1;else hi=mid;}return lo-1;}
   const diagnostic=[];
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.6.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.6.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1298,7 +1352,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.6.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.6.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1422,9 +1476,9 @@
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     if(!validPositionVideo(v))return;
     const restoring=processReloadResume(v);
-    const raw=rawDescription(id,p),native=nativeChapterData();
-    const parsed=parse(raw).filter(c=>c.time<duration);
+    const native=nativeChapterData(),parsed=descriptionChapters(id,p,duration);
     const next=(parsed.length>=2?parsed:native.filter(c=>c.time<duration));
+    recoverPlaylist(id,next.length<2);
     const spec=playerResponse()?.storyboards?.playerStoryboardSpecRenderer?.spec||'';
     const sig=id+'\n'+duration+'\n'+JSON.stringify(next.map(c=>[c.time,c.title,c.group]))+'\n'+spec+'\n'+JSON.stringify(native.map(c=>[c.time,c.thumb]));
     if(sig!==signature){const reopen=sideOpen;clear();signature=sig;thumbSpec=spec;thumbMap=new Map(native.filter(c=>c.thumb).map(c=>[c.time,c.thumb]));if(next.length<2)return;chapters=next;const title=playerResponse()?.videoDetails?.title||document.title.replace(/ - YouTube$/,'');const newCatalog=new Map(next.map(c=>[c.time,{time:c.time,title:c.title}]));for(const c of chapterCatalog)if(marks[c.time]==='later'&&!newCatalog.has(c.time))newCatalog.set(c.time,c);const catalog=[...newCatalog.values()].sort((a,b)=>a.time-b.time);if(videoTitle!==title||JSON.stringify(chapterCatalog)!==JSON.stringify(catalog)){videoTitle=title;chapterCatalog=catalog;dirty=true;saveMarks();}checkWatched(duration);log('chapters loaded',{count:chapters.length,video:id,source:parsed.length>=2?'description':'native',nativeCount:native.length,nativeMatches:sameBoundaries(chapters,native),skipDone:settings.skipDone});if(reopen)setSideOpen(true);}
@@ -1487,6 +1541,28 @@
     return ['started','▶ '+(count|| (time>0?fmt(time):'Начато'))+(later?' ★':''),detail];
   }
   let playlistEdit=null;
+  // Browser Find indexes rendered text nodes. Keep YouTube's links and spans in place.
+  const playlistText=new WeakMap();
+  function renderPlaylistTitle(title,data,key){
+    const walker=document.createTreeWalker(title,NodeFilter.SHOW_TEXT);
+    const parts=[];
+    for(let node=walker.nextNode();node;node=walker.nextNode()){
+      const saved=playlistText.get(node);
+      // YouTube can reuse a row and write a different title into the same node.
+      const raw=saved&&node.data===saved.shown?saved.raw:node.data;
+      parts.push({node,raw});
+    }
+    const original=parts.map(p=>p.raw).join('').trim().replace(/\s+/g,' ');
+    const name=key&&original?displayName(data,key,original):original;
+    const first=parts.find(p=>p.raw.trim());
+    for(const {node,raw} of parts){
+      const shown=name===original?raw:node===first?.node?name:'';
+      if(shown===raw)playlistText.delete(node);
+      else playlistText.set(node,{raw,shown});
+      if(node.data!==shown)node.data=shown;
+    }
+    return original;
+  }
   function playlistNames(rows){
     const listId=new URLSearchParams(location.search).get('list');
     const scope='list:'+listId;
@@ -1497,14 +1573,11 @@
       const link=row.querySelector('a[href*="watch?"]');
       const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
       const title=row.querySelector('#video-title,.yt-lockup-metadata-view-model__title,.yt-lockup-metadata-view-model__title-wrapper h3');
-      const original=title?.textContent.trim().replace(/\s+/g,' ');
       if(!title)continue;
-      if(!key||!original||!listId){title.removeAttribute('data-yac-name');continue;}
+      const original=renderPlaylistTitle(title,data,listId&&key);
+      if(!key||!original||!listId)continue;
       host??=row;
       items.set(key,{key,original});
-      const name=displayName(data,key,original);
-      if(name===original)title.removeAttribute('data-yac-name');
-      else if(title.dataset.yacName!==name)title.dataset.yacName=name;
     }
     if(!host){playlistEdit?.remove();return;}
     if(!playlistEdit){
