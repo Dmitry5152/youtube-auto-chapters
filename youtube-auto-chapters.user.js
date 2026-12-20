@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.5.22
+// @version      1.6.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -151,10 +151,42 @@
     const url=base.replaceAll('$L',()=>String(x.i)).replaceAll('$N',()=>x.name.replaceAll('$M',()=>String(sheet))).replaceAll('$M',()=>String(sheet));
     return {url:url+(url.includes('?')?'&':'?')+'sigh='+encodeURIComponent(x.sigh),cols:x.cols,rows:x.rows,col:cell%x.cols,row:Math.floor(cell/x.cols)};
   }
+  function category(title){
+    return title.trim().replace(/^(?:#?\d+[.)\-:]?\s+|#?\d+(?=\())/,'')
+      .replace(/^\((.*)\)$/,'$1').replace(/\s*(?:[\[(]?\d+\s*(?:\/|из|of)\s*\d+[\])]?)$/i,'')
+      .replace(/\s+#\d+$/,'').trim()||title.trim();
+  }
+  function parseLabels(text,items){
+    const known=new Map(items.map(item=>[item.key,item.original]));
+    const out=new Map();
+    for(const [i,line] of text.split(/\r?\n/).entries()){
+      if(!line.trim())continue;
+      const match=line.trim().match(/^(\S+)\s+(.+)$/);
+      const error=reason=>{throw new Error('Строка '+(i+1)+' — '+reason);};
+      if(!match||!known.has(match[1]))error('проверьте таймкод или ID и название');
+      const [,key,value]=match;
+      if(out.has(key))error('повторяется '+key);
+      if(value.length>1000)error('название длиннее 1000 символов');
+      out.set(key,value===known.get(key)?'':value);
+    }
+    if(!out.size)throw new Error('Вставьте список с названиями');
+    return out;
+  }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
+    #yac-labels{box-sizing:border-box;width:min(680px,94vw);padding:22px;border:none;border-radius:16px;background:var(--yt-spec-base-background,#202124);color:var(--yt-spec-text-primary,#fff);font:14px/1.5 system-ui}
+    #yac-labels::backdrop{background:#0009}
+    #yac-labels h2{font-size:20px;margin:0}
+    #yac-labels p{margin:10px 0}
+    #yac-labels textarea{width:100%;height:40vh;box-sizing:border-box;background:#8881;color:inherit;border:1px solid #8888;border-radius:8px;padding:10px;font:14px/1.7 monospace}
+    #yac-labels button,.yac-playlist-edit{border:0;border-radius:18px;padding:8px 12px;margin:4px;background:#8883;color:var(--yt-spec-text-primary,#fff);font:500 13px system-ui;cursor:pointer}
+    #yac-labels button:last-child{background:#2463cc;color:white}
+    [data-yac-name]{font-size:0!important}
+    [data-yac-name] *{font-size:0!important}
+    [data-yac-name]::before{content:attr(data-yac-name);font:500 14px/1.4 Roboto,Arial,sans-serif}
+    .yac-filters select{flex:1;min-width:100px;max-width:100%;padding:5px;border:1px solid #8886;border-radius:8px;background:var(--yt-spec-base-background,#fff);color:var(--yt-spec-text-primary,#111);font:13px system-ui}
     #yac-markers{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:35;overflow:visible}
     /* Always draw boundaries above colored status overlays, including at rest. */
     #yac-markers{isolation:isolate}
@@ -285,7 +317,7 @@
   const storePrefix='yac:marks:v1:';
   let notes={},position=0,resumeAt=0,videoTitle='',chapterCatalog=[],positionAt=0,lastPositionSave=0,loopTime=null,loopPendingUntil=0,loopTarget=null;
   let settings={skipDone:false,progress:true,thumbs:true,markOnNext:true,resumeReload:true,chapterStartSkip:0},toolsViews=[];
-  let yellowTime=null,yellowPending=null,yellowMessage='';
+  let queueSelection=null,queueTime=null,queuePending=null,queueMessage='';
   function normalizeStartSkip(value){
     return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(60,Math.round(value))):0;
   }
@@ -354,7 +386,7 @@
       if(current&&records.some(([key])=>key===current)){
         const priorResume=resumeAt;
         const hasSavedPosition=(old[current]?.position||0)>0;
-        stopYellow();markVideo='';dirty=false;loadMarks(current);
+        stopQueue();markVideo='';dirty=false;loadMarks(current);
         if(hasSavedPosition)resumeAt=priorResume;
         checkWatched(getVideo()?.duration);refreshMarks();
       }
@@ -501,9 +533,17 @@
     const v=getVideo();if(v&&!v.seeking)updatePosition(v,true);
     saveMarks();
   }
-  function stopYellow(message=''){
-    const was=yellowTime!==null||yellowPending!==null||yellowMessage!==message;
-    yellowTime=null;yellowPending=null;yellowMessage=message;
+  function nextInQueue(direction=1){
+    if(!queueSelection)return nextYellowIndex(chapters,marks,queueTime,direction);
+    const start=chapters.findIndex(c=>c.time===queueTime);
+    for(let i=start+direction;i>=0&&i<chapters.length;i+=direction){
+      if(queueSelection.has(chapters[i].time))return i;
+    }
+    return -1;
+  }
+  function stopQueue(message=''){
+    const was=queueTime!==null||queuePending!==null||queueMessage!==message;
+    queueSelection=null;queueTime=null;queuePending=null;queueMessage=message;
     if(was){refreshTools();mainFilter?.();sideFilter?.();}
   }
   function chapterSeekTarget(list,index,duration,offset){
@@ -513,22 +553,22 @@
     // Keep at least a second of the chapter; on short chapters use the real start.
     return skip>0&&Number.isFinite(end)&&end-c.time>=skip+1?c.time+skip:c.time;
   }
-  function jumpYellow(time,offset=0){
+  function jumpQueue(time,offset=0){
     const v=getVideo();if(!v||ad()||getId()!==id)return false;
     const i=chapters.findIndex(c=>c.time===time);
     const target=chapterSeekTarget(chapters,i,v.duration,offset);
     if(target===null)return false;
-    yellowTime=time;yellowPending={target,until:Date.now()+4000};yellowMessage='';
-    if(!seek(target,true,false,target>time?time:null)){stopYellow('Не удалось перейти к отложенной главе');return false;}
+    queueTime=time;queuePending={target,until:Date.now()+4000};queueMessage='';
+    if(!seek(target,true,false,target>time?time:null)){stopQueue('Не удалось перейти к главе');return false;}
     refreshTools();return true;
   }
   function toggleYellow(){
-    if(yellowTime!==null){stopYellow();return;}
+    if(queueSelection)stopQueue();else if(queueTime!==null){stopQueue();return;}
     const v=getVideo();if(!v||ad())return;
     const i=nextYellowIndex(chapters,marks,-Infinity);
-    if(i<0){stopYellow('Нет отложенных фрагментов');return;}
+    if(i<0){stopQueue('Нет отложенных фрагментов');return;}
     loopTime=null;loopPendingUntil=0;loopTarget=null;
-    if(jumpYellow(chapters[i].time)){mainFilter?.();sideFilter?.();}
+    if(jumpQueue(chapters[i].time)){mainFilter?.();sideFilter?.();}
   }
   function navigateChapter(direction,confirmCurrent=false){
     const v=getVideo();if(!v||ad()||getId()!==id)return false;
@@ -536,13 +576,13 @@
     // Explicit completion changes the mark, not actual playback coverage.
     const confirm=direction>0&&confirmCurrent&&settings.markOnNext;
     const offset=direction>0&&confirmCurrent?settings.chapterStartSkip:0;
-    if(yellowTime!==null){
-      const current=chapters.find(c=>c.time===yellowTime);
-      const i=nextYellowIndex(chapters,marks,yellowTime,direction);
+    if(queueTime!==null){
+      const current=chapters.find(c=>c.time===queueTime);
+      const i=nextInQueue(direction);
       if(confirm)completeChapter(current);
-      if(i>=0){const target=chapterSeekTarget(chapters,i,v.duration,offset);log('chapter target',{video:id,current:yellowTime,chapterStart:chapters[i].time,target,requestedSkip:offset,appliedSkip:target-chapters[i].time,yellow:true});return jumpYellow(chapters[i].time,offset);}
+      if(i>=0){const target=chapterSeekTarget(chapters,i,v.duration,offset);log('chapter target',{video:id,current:queueTime,chapterStart:chapters[i].time,target,requestedSkip:offset,appliedSkip:target-chapters[i].time,yellow:true});return jumpQueue(chapters[i].time,offset);}
       if(confirm){
-        stopYellow('Конец очереди — жёлтые отметки сохранены');
+        stopQueue('Конец очереди');
         if(!v.paused)v.pause();saveMarks();
       }
       return false;
@@ -554,29 +594,29 @@
     log('chapter target',{video:id,current:chapters[current]?.time??null,chapterStart:chapters[i]?.time??null,target,requestedSkip:offset,appliedSkip:target===null?0:target-chapters[i].time,skipDone:settings.skipDone});
     return target!==null&&seek(target,false,false,target>chapters[i].time?chapters[i].time:null);
   }
-  function enforceYellow(v,ended=false){
-    if(yellowTime===null||!v||ad()||v.seeking||getId()!==id)return;
-    const i=chapters.findIndex(c=>c.time===yellowTime);
-    if(i<0){stopYellow();return;}
-    if(yellowPending){
-      if(Math.abs(v.currentTime-yellowPending.target)<0.6 || (v.currentTime>=yellowPending.target&&v.currentTime<(chapters[i+1]?.time??v.duration)))yellowPending=null;
-      else if(Date.now()<yellowPending.until)return;
-      else {stopYellow('Не удалось перейти к отложенной главе');return;}
+  function enforceQueue(v,ended=false){
+    if(queueTime===null||!v||ad()||v.seeking||getId()!==id)return;
+    const i=chapters.findIndex(c=>c.time===queueTime);
+    if(i<0){stopQueue();return;}
+    if(queuePending){
+      if(Math.abs(v.currentTime-queuePending.target)<0.6 || (v.currentTime>=queuePending.target&&v.currentTime<(chapters[i+1]?.time??v.duration)))queuePending=null;
+      else if(Date.now()<queuePending.until)return;
+      else {stopQueue('Не удалось перейти к главе');return;}
     }
-    if(v.currentTime<yellowTime-0.2){stopYellow();return;}
+    if(v.currentTime<queueTime-0.2){stopQueue();return;}
     const end=chapters[i+1]?.time??v.duration;
-    if(!Number.isFinite(end)||end<=yellowTime)return;
+    if(!Number.isFinite(end)||end<=queueTime)return;
     if(v.paused&&!ended)return;
     if(v.currentTime<end-(ended?0.1:0))return;
-    const next=nextYellowIndex(chapters,marks,yellowTime);
+    const next=nextInQueue();
     if(next<0){
-      stopYellow('Конец очереди — жёлтые отметки сохранены');
+      stopQueue('Конец очереди');
       if(!v.paused)v.pause();saveMarks();return;
     }
-    jumpYellow(chapters[next].time);
+    jumpQueue(chapters[next].time);
   }
   function toggleLoop(){
-    if(yellowTime!==null)stopYellow();
+    if(queueTime!==null)stopQueue();
     const v=getVideo(),c=chapters[indexAt(v?.currentTime??0)];
     if(loopTime!==null)loopTime=null;else if(c)loopTime=c.time;
     loopPendingUntil=0;loopTarget=null;refreshTools();
@@ -617,7 +657,7 @@
       lastSample={t:v.currentTime,now:performance.now(),rate:v.playbackRate};
     }
     loopTime=null;loopPendingUntil=0;loopTarget=null;
-    stopYellow();
+    stopQueue();
     sideRevealIndex=-1;
     mainFilter?.reset?.();sideFilter?.reset?.();
     saveMarks();refreshMarks();refreshTools();
@@ -677,11 +717,11 @@
       loop.setAttribute('aria-pressed',String(loopTime!==null));loop.textContent=loopTime===null?'↻ Повтор':'↻ '+fmt(loopTime);
       skip.setAttribute('aria-pressed',String(settings.skipDone));
       const count=chapters.filter(c=>statusOf(c)==='later').length;
-      yellow.setAttribute('aria-pressed',String(yellowTime!==null));
-      yellow.textContent=yellowTime===null?'★ Только жёлтые ('+count+')':'■ Жёлтые: выключить';
-      yellow.disabled=yellowTime===null&&!count;
-      skip.disabled=yellowTime!==null;
-      message.textContent=yellowTime!==null?'Очередь жёлтых · '+fmt(yellowTime)+' · Ctrl + стрелки':yellowMessage;
+      yellow.setAttribute('aria-pressed',String(queueTime!==null&&!queueSelection));
+      yellow.textContent=queueTime===null||queueSelection?'★ Только жёлтые ('+count+')':'■ Жёлтые: выключить';
+      yellow.disabled=(queueTime===null||!!queueSelection)&&!count;
+      skip.disabled=queueTime!==null;
+      message.textContent=queueTime!==null?(queueSelection?'По фильтру · ':'Очередь жёлтых · ')+fmt(queueTime)+' · Ctrl + стрелки':queueMessage;
       message.hidden=!message.textContent;
       for(const k of Object.keys(checks))checks[k].checked=settings[k];
       if(document.activeElement!==offsetInput)offsetInput.value=String(settings.chapterStartSkip);
@@ -696,7 +736,7 @@
   }
   function loadMarks(videoId){
     if(markVideo===videoId)return;
-    saveMarks();markVideo=videoId;marks={};coverage=[];introSkips={};rewatchCoverage={};notes={};position=resumeAt=0;videoTitle='';chapterCatalog=[];loopTime=null;loopPendingUntil=0;dirty=false;lastSample=null;playedKey=playedSignature=blockedSource='';hadAd=false;saveAt=Date.now();
+    saveMarks();chapterLabels=readLabels('video:'+videoId);markVideo=videoId;marks={};coverage=[];introSkips={};rewatchCoverage={};notes={};position=resumeAt=0;videoTitle='';chapterCatalog=[];loopTime=null;loopPendingUntil=0;dirty=false;lastSample=null;playedKey=playedSignature=blockedSource='';hadAd=false;saveAt=Date.now();
     try{
       const data=JSON.parse(localStorage.getItem('yac:marks:v1:'+videoId)||'{}');
       for(const [k,v] of Object.entries(data.marks||{}))if(/^\d+(?:\.\d+)?$/.test(k)&&['done','later','new'].includes(v))marks[k]=v;
@@ -787,12 +827,12 @@
   function playbackEvent(e){
     if(ad()){hadAd=true;lastSample=null;return;}
     if(e.type==='seeking'||e.type==='emptied'||e.type==='ratechange'){lastSample=null;
-      if(e.type==='seeking'&&yellowTime!==null&&!(yellowPending&&Date.now()<yellowPending.until&&Math.abs(e.currentTarget.currentTime-yellowPending.target)<0.6))stopYellow();
-      if(e.type==='emptied'&&!ad()&&yellowTime!==null)stopYellow();
+      if(e.type==='seeking'&&queueTime!==null&&!(queuePending&&Date.now()<queuePending.until&&Math.abs(e.currentTarget.currentTime-queuePending.target)<0.6))stopQueue();
+      if(e.type==='emptied'&&!ad()&&queueTime!==null)stopQueue();
       if(e.type==='seeking'&&loopTime!==null&&!(performance.now()<loopPendingUntil&&Math.abs(e.currentTarget.currentTime-loopTarget)<0.3)){loopTime=null;refreshTools();}return;}
     if(e.type==='seeked')reportSeek(e.currentTarget);
     if(reloadResume)return;
-    collectPlayback(e.currentTarget);updatePosition(e.currentTarget,e.type==='pause'||e.type==='seeked'||e.type==='ended');enforceLoop(e.currentTarget,e.type==='ended');enforceYellow(e.currentTarget,e.type==='ended');
+    collectPlayback(e.currentTarget);updatePosition(e.currentTarget,e.type==='pause'||e.type==='seeked'||e.type==='ended');enforceLoop(e.currentTarget,e.type==='ended');enforceQueue(e.currentTarget,e.type==='ended');
     if(e.type==='pause'||e.type==='ended')saveMarks();
   }
   const trackEvents=['timeupdate','seeking','seeked','pause','play','playing','ratechange','ended','emptied'];
@@ -829,7 +869,7 @@
       const c=chapters[Number(row.dataset.index)];if(!c)continue;
       const status=statusOf(c);row.dataset.status=status;
       const n=row.querySelector('.yac-note');if(n){n.dataset.hasNote=String(!!notes[c.time]);n.title=notes[c.time]||'Заметка';}
-      row.dataset.search=(c.group+' '+c.title+' '+fmt(c.time)+' '+(notes[c.time]||'')).toLowerCase();
+      row.dataset.search=(c.group+' '+c.title+' '+chapterName(c)+' '+fmt(c.time)+' '+(notes[c.time]||'')).toLowerCase();
       for(const b of row.querySelectorAll('.yac-mark'))b.setAttribute('aria-pressed',String(b.dataset.kind===status));
     }
     mainFilter?.();sideFilter?.();paintProgressMarks();refreshChapterProgress();
@@ -878,12 +918,78 @@
     else if(tile)useTile();else return null;
     return box;
   }
+  const labelPrefix='yac:labels:v1:';
+  function readLabels(scope){
+    try{
+      const data=JSON.parse(localStorage.getItem(labelPrefix+scope));
+      if(data?.names&&typeof data.names==='object')return data;
+    }catch{}
+    return {names:{},enabled:true};
+  }
+  function displayName(data,key,original){
+    const name=Object.hasOwn(data.names,key)&&data.names[key];
+    return data.enabled&&typeof name==='string'&&name||original;
+  }
+  const timeKey=t=>fmt(t)+(Number.isInteger(t)?'':String(t).slice(String(Math.floor(t)).length));
+  let chapterLabels=readLabels('');
+  const chapterName=c=>displayName(chapterLabels,timeKey(c.time),c.title);
+  function editLabels(scope,items,changed){
+    if(!items.length||document.querySelector('#yac-labels'))return;
+    const dialog=document.createElement('dialog');dialog.id='yac-labels';
+    const title=document.createElement('h2'),hint=document.createElement('p'),area=document.createElement('textarea');
+    const status=document.createElement('p');status.setAttribute('role','status');
+    const video=scope.startsWith('video:');
+    title.textContent=(video?'Названия глав':'Видео плейлиста')+' · '+items.length;
+    hint.textContent=(video?'Сохраните таймкоды. ':'Показаны загруженные видео. Сохраните ID. ')+
+      'Скопируйте список для перевода и вставьте результат сюда. Пропущенные строки останутся без изменений.';
+    const current=readLabels(scope);
+    const format=original=>items.map(item=>item.key+' '+(original?item.original:displayName({...current,enabled:true},item.key,item.original))).join('\n');
+    area.value=format(false);area.spellcheck=false;area.wrap='off';area.setAttribute('aria-label',title.textContent);
+    function save(toggle){
+      try{
+        const data=readLabels(scope);
+        if(toggle)data.enabled=!current.enabled;
+        else{
+          for(const [key,value] of parseLabels(area.value,items)){
+            if(value)data.names[key]=value;
+            else delete data.names[key];
+          }
+          data.enabled=true;
+        }
+        localStorage.setItem(labelPrefix+scope,JSON.stringify(data));
+        dialog.close();changed(data);
+      }catch(e){status.textContent=e.message;}
+    }
+    const prompt='Переведи названия на русский язык с учётом терминологии игры. Используй одинаковый перевод для одинаковых типов предметов. Сохрани первый элемент каждой строки ('+(video?'таймкод':'ID видео')+'), номера и счётчики без изменений. Верни только список без разметки и пояснений.\n\n';
+    async function copyText(prefix){
+      try{await navigator.clipboard.writeText(prefix+area.value);status.textContent='Скопировано';}
+      catch{area.select();status.textContent='Нажмите Ctrl + C для копирования списка без инструкции';}
+    }
+    const copy=button('Копировать','Скопировать текст',()=>copyText(''));
+    const ai=button('Для ИИ','Скопировать список с запросом на перевод',()=>copyText(prompt));
+    const toggle=button(current.enabled?'Показать оригиналы':'Включить мои названия','Переключить без сохранения правок',()=>save(true));
+    toggle.hidden=!Object.keys(current.names).length;
+    dialog.append(title,hint,area,status,copy,ai,button('Вставить оригиналы','Заполнить поле исходными названиями',()=>{area.value=format(true);}),toggle,
+      button('Отмена','Закрыть',()=>dialog.close()),button('Сохранить','Применить локально',()=>save(false)));
+    dialog.onclose=()=>dialog.remove();
+    dialog.addEventListener('keydown',e=>e.stopPropagation());
+    (document.fullscreenElement||document.body).append(dialog);dialog.showModal();
+  }
+  function editChapters(){
+    const video=id;
+    editLabels('video:'+video,chapters.map(c=>({key:timeKey(c.time),original:c.title})),data=>{
+      if(id!==video)return;
+      chapterLabels=data;stopQueue();active=-2;
+      if(sideOpen){buildSidebar();setSideOpen(true);}
+      if(panel){buildPanel(panel.parentElement);panel.querySelector('[aria-expanded="false"]')?.click();}
+    });
+  }
   function makeEntry(c,i,compact){
     const row=document.createElement('div');row.className='yac-entry';row.dataset.index=String(i);
-    row.dataset.search=(c.group+' '+c.title+' '+fmt(c.time)).toLowerCase();
-    const jump=button('',fmt(c.time)+' — '+c.title,()=>{if(yellowTime!==null&&statusOf(c)==='later')jumpYellow(c.time);else seek(c.time);updateChapterUI(c.time);});jump.className='yac-jump';
-    const time=document.createElement('time'),name=document.createElement('span');time.textContent=fmt(c.time);name.textContent=c.title;name.className='yac-title';
-    if(compact){const thumb=makeThumb(c);time.className='yac-stamp';if(thumb){jump.append(thumb);time.hidden=settings.thumbs;}jump.append(time,name);}else jump.textContent=fmt(c.time)+' — '+c.title;
+    row.dataset.search=(c.group+' '+c.title+' '+chapterName(c)+' '+fmt(c.time)).toLowerCase();
+    const jump=button('',fmt(c.time)+' — '+chapterName(c),()=>{if(queueTime!==null&&(queueSelection?queueSelection.has(c.time):statusOf(c)==='later'))jumpQueue(c.time);else seek(c.time);updateChapterUI(c.time);});jump.className='yac-jump';
+    const time=document.createElement('time'),name=document.createElement('span');time.textContent=fmt(c.time);name.textContent=chapterName(c);name.className='yac-title';
+    if(compact){const thumb=makeThumb(c);time.className='yac-stamp';if(thumb){jump.append(thumb);time.hidden=settings.thumbs;}jump.append(time,name);}else jump.textContent=fmt(c.time)+' — '+chapterName(c);
     const done=button('✓','Просмотрено / снять отметку',()=>markChapter(c,'done'));
     const later=button('★','Вернуться позже / снять отметку',()=>markChapter(c,'later'));
     for(const [b,kind] of [[done,'done'],[later,'later']]){b.className='yac-mark';b.dataset.kind=kind;b.setAttribute('aria-pressed','false');}
@@ -899,10 +1005,44 @@
     const filters=document.createElement('div');filters.className='yac-filters';
     const summary=document.createElement('div');summary.className='yac-summary';
     let selected='all';const buttons=[];
+    const types=document.createElement('select');types.setAttribute('aria-label','Тип предмета');
+    const groups=new Map(),keys=chapters.map(c=>{
+      const label=category(chapterName(c)),key=label.toLowerCase();
+      if(!groups.has(key))groups.set(key,{label,count:0});
+      groups.get(key).count++;return key;
+    });
+    types.add(new Option('Все типы',''));
+    for(const [key,{label,count}] of [...groups].sort((a,b)=>a[1].label.localeCompare(b[1].label,'ru'))){
+      if(count>1)types.add(new Option(label+' ('+count+')',key));
+    }
+    types.hidden=types.length===1;
+    types.onchange=()=>{sideRevealIndex=-1;stopQueue();apply();};
+    const play=button('','Смотреть видимые главы по порядку',()=>{
+      if(queueSelection){stopQueue();return;}
+      if(!getVideo()||ad())return;
+      const times=entries.filter(row=>!row.hidden).map(row=>chapters[row.dataset.index].time);
+      if(!times.length)return;
+      stopQueue();queueSelection=new Set(times);
+      loopTime=null;loopPendingUntil=0;loopTarget=null;
+      if(!jumpQueue(times[0]))stopQueue();
+      mainFilter?.();sideFilter?.();
+    });
+    filters.append(types,play,button('Названия','Изменить названия глав',editChapters));
+
     function apply(){
-      const filter=yellowTime!==null?'later':selected;
+      const yellowActive=queueTime!==null&&!queueSelection;
+      const filter=yellowActive?'later':selected;
       const q=search.value.toLowerCase().trim();
-      for(const b of entries)b.hidden=!(entries===sideRows&&Number(b.dataset.index)===sideRevealIndex)&&(!b.dataset.search.includes(q)||(filter!=='all'&&(b.dataset.status||'new')!==filter));
+      let count=0;
+      for(const b of entries){
+        const i=Number(b.dataset.index);
+        const matches=(!types.value||types.value===keys[i])&&b.dataset.search.includes(q)&&(filter==='all'||(b.dataset.status||'new')===filter);
+        b.hidden=queueSelection?!queueSelection.has(chapters[i].time):yellowActive?b.dataset.status!=='later':!matches&&!(entries===sideRows&&i===sideRevealIndex);
+        if(!b.hidden)count++;
+      }
+      play.textContent=queueSelection?'■ Остановить':'▶ По фильтру ('+count+')';
+      play.disabled=!count&&!queueSelection;
+      play.hidden=yellowActive;
       for(const g of list.querySelectorAll('.yac-group')){
         let n=g.nextElementSibling,visible=false;
         while(n&&!n.classList.contains('yac-group')){if(!n.hidden)visible=true;n=n.nextElementSibling;}g.hidden=!visible;
@@ -912,10 +1052,10 @@
       for(const [b,key] of buttons)b.setAttribute('aria-pressed',String(key===filter));
     }
     for(const [key,label] of [['all','Все'],['later','★ На потом'],['done','✓ Просмотрено'],['new','Не отмечено']]){
-      const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(yellowTime!==null&&key!=='later')stopYellow();selected=key;apply();});buttons.push([b,key]);filters.append(b);
+      const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(queueSelection||(queueTime!==null&&key!=='later'))stopQueue();selected=key;apply();});buttons.push([b,key]);filters.append(b);
     }
-    search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;apply();});
-    apply.reset=()=>{selected='all';search.value='';apply();};
+    search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;stopQueue();apply();});
+    apply.reset=()=>{selected='all';types.value='';search.value='';apply();};
     return {filters,summary,apply};
   }
   let chapterLayout=null,nativeLayoutEligible=false,layoutSignature='';
@@ -968,7 +1108,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.5.22]',message,details);
+    console.info('[YouTube Auto Chapters 1.6.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -996,7 +1136,7 @@
     const v=getVideo();if(!v||ad())return false;
     if(!restoring)cancelReloadResume('explicit chapter seek');
     lastSample=null;
-    if(!keepLoop&&yellowTime!==null)stopYellow();
+    if(!keepLoop&&queueTime!==null)stopQueue();
     if(!keepLoop&&loopTime!==null){loopTime=null;loopPendingUntil=0;refreshTools();}
     if(!Number.isFinite(t)||t<0||!Number.isFinite(v.duration)||t>v.duration)return false;
     const from=v.currentTime;
@@ -1049,7 +1189,7 @@
     consumedKeys.add(k);
     const i=indexAt(v.currentTime);
     const from=v.currentTime;
-    if(navigateChapter(direction,true))log('chapter seek',{from,direction,yellow:yellowTime!==null});
+    if(navigateChapter(direction,true))log('chapter seek',{from,direction,yellow:queueTime!==null});
     else log('chapter boundary',{direction,index:i});
   }
   window.addEventListener('keydown',chapterShortcut,true);
@@ -1098,7 +1238,7 @@
     if(host&&(!panel?.isConnected||panel.parentElement!==host))buildPanel(host);
     if(panel)panel.hidden=false;
   }
-  function clear(){nativeLayoutEligible=false;saveMarks();trackVideo(null);lastSeekRequest=null;yellowTime=null;yellowPending=null;yellowMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
+  function clear(){nativeLayoutEligible=false;saveMarks();trackVideo(null);lastSeekRequest=null;queueSelection=null;queueTime=null;queuePending=null;queueMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
   function nativeChapterControl(){
     const el=player?.querySelector('.ytp-chapter-title');
@@ -1139,7 +1279,7 @@
     const actualX=predictedX(v?.currentTime);
     const nativeTrack=player?.querySelector('.ytp-chapters-container');
     const nativeSegments=Array.from(nativeTrack?.querySelectorAll('.ytp-chapter-hover-container')||[]);
-    return {video:id,currentTime:round(v?.currentTime),duration:round(duration),apiTime,apiDuration,paused:v?.paused,seeking:v?.seeking,playbackRate:v?.playbackRate,ad:!!ad(),skipDone:settings.skipDone,yellowMode:yellowTime!==null,chapter:{index,start:c?.time??null,end:round(end),title:c?.title??null,status:c?statusOf(c):null},expected:{playheadX:actualX,chapterStartX:predictedX(c?.time),chapterEndX:predictedX(end)},observed:{scrubberX,chapterMarkerX:mr?round(mr.left+mr.width/2):null,scrubberDeltaPx:scrubberX!==null&&actualX!==null?round(scrubberX-actualX):null},sliderAria:{now:track?.getAttribute('aria-valuenow'),max:track?.getAttribute('aria-valuemax')},playerClass:player?.className,fullscreen:!!document.fullscreenElement,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},hover:!!bar?.matches(':hover'),elements:{container:describe(bar),track:describe(track),overlay:describe(markers),overlayParent:describe(markers?.offsetParent),nativeTrack:describe(nativeTrack),scrubber:describe(scrubber),scrubberContainer:describe(player?.querySelector('.ytp-scrubber-container')),played:describe(player?.querySelector('.ytp-play-progress')),nearbyNativeSegments:nativeSegments.slice(Math.max(0,index-2),Math.max(0,index+3)).map(describe)},mapping:chapterLayout?'native-rectangles':'linear',mappedChapter:chapterLayout?.[index]??null,nativeSegmentCount:nativeSegments.length,nearbyChapters:chapters.slice(Math.max(0,index-2),Math.max(0,index+3)).map(c=>({time:c.time,title:c.title,status:statusOf(c)}))};
+    return {video:id,currentTime:round(v?.currentTime),duration:round(duration),apiTime,apiDuration,paused:v?.paused,seeking:v?.seeking,playbackRate:v?.playbackRate,ad:!!ad(),skipDone:settings.skipDone,yellowMode:queueTime!==null&&!queueSelection,chapter:{index,start:c?.time??null,end:round(end),title:c?.title??null,status:c?statusOf(c):null},expected:{playheadX:actualX,chapterStartX:predictedX(c?.time),chapterEndX:predictedX(end)},observed:{scrubberX,chapterMarkerX:mr?round(mr.left+mr.width/2):null,scrubberDeltaPx:scrubberX!==null&&actualX!==null?round(scrubberX-actualX):null},sliderAria:{now:track?.getAttribute('aria-valuenow'),max:track?.getAttribute('aria-valuemax')},playerClass:player?.className,fullscreen:!!document.fullscreenElement,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},hover:!!bar?.matches(':hover'),elements:{container:describe(bar),track:describe(track),overlay:describe(markers),overlayParent:describe(markers?.offsetParent),nativeTrack:describe(nativeTrack),scrubber:describe(scrubber),scrubberContainer:describe(player?.querySelector('.ytp-scrubber-container')),played:describe(player?.querySelector('.ytp-play-progress')),nearbyNativeSegments:nativeSegments.slice(Math.max(0,index-2),Math.max(0,index+3)).map(describe)},mapping:chapterLayout?'native-rectangles':'linear',mappedChapter:chapterLayout?.[index]??null,nativeSegmentCount:nativeSegments.length,nearbyChapters:chapters.slice(Math.max(0,index-2),Math.max(0,index+3)).map(c=>({time:c.time,title:c.title,status:statusOf(c)}))};
   }
   function playbackSnapshot(){
     const v=getVideo(),duration=v?.duration;
@@ -1158,7 +1298,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.5.22',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.6.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1201,7 +1341,7 @@
   function updateChapterUI(t){
     const i=indexAt(t),c=chapters[i];
     if(chapterControl){
-      const label=c?.title||'Главы';chapterControl.querySelector('span').textContent=label;
+      const label=c?chapterName(c):'Главы';chapterControl.querySelector('span').textContent=label;
       chapterControl.title=label+' — открыть список глав';chapterControl.dataset.status=c?statusOf(c):'';
     }
     if(!sidePanel)return;
@@ -1256,7 +1396,7 @@
       syncBarGeometry();const r=progressTrack()?.getBoundingClientRect();if(!r?.width){hideHover();return;}
       const x=Math.max(0,Math.min(r.width,e.clientX-r.left)),t=fractionTime(x/r.width,duration,chapterLayout);
       const i=indexAt(t);if(i<0){hideHover();return;}
-      const c=chapters[i];stamp.textContent=fmt(t);title.textContent='— '+c.title;
+      const c=chapters[i];stamp.textContent=fmt(t);title.textContent='— '+chapterName(c);
       tip.style.display='block';tip.style.maxWidth=Math.min(480,r.width)+'px';
       const outer=bar.getBoundingClientRect();const sx=(bar.offsetWidth||outer.width)/outer.width;tip.style.left=Math.max(0,Math.min((r.left-outer.left+x)*sx-tip.offsetWidth/2,(bar.offsetWidth||outer.width)-tip.offsetWidth))+'px';
       player?.classList.add('yac-hover-active');
@@ -1293,7 +1433,7 @@
     if(chapters.length<2)return;
     const nextBar=p.querySelector('.ytp-progress-bar-container');
     if(nextBar){if(nextBar!==bar||!markers?.isConnected)attachBar(nextBar,duration);markers.hidden=false;syncBarGeometry();if(!bar.matches(':hover'))hideHover();}else if(bar)detachBar();
-    if(!restoring){collectPlayback(v);enforceLoop(v);enforceYellow(v);}
+    if(!restoring){collectPlayback(v);enforceLoop(v);enforceQueue(v);}
     const controlReady=syncChapterUI(v.currentTime);
     const nativeVisible=controlReady&&nativeChapters();
     nativeLayoutEligible=nativeVisible&&sameBoundaries(chapters,native);
@@ -1302,7 +1442,7 @@
     syncBarGeometry();
     const host=document.querySelector('ytd-watch-flexy #below')||document.querySelector('ytd-watch-flexy #primary-inner');
     syncFallbackPanel(controlReady,host);
-    const i=indexAt(v.currentTime);if(i!==active){active=i;const c=chapters[i];const cur=panel?.querySelector('#yac-current');if(cur)cur.textContent=c?fmt(c.time)+' — '+c.title:'До первой главы';rows.forEach((b,j)=>b.classList.toggle('yac-active',j===i));}
+    const i=indexAt(v.currentTime);if(i!==active){active=i;const c=chapters[i];const cur=panel?.querySelector('#yac-current');if(cur)cur.textContent=c?fmt(c.time)+' — '+chapterName(c):'До первой главы';rows.forEach((b,j)=>b.classList.toggle('yac-active',j===i));}
   }
   document.addEventListener('yt-navigate-start',()=>{
     // YouTube can emit its initial SPA navigation events during a full reload.
@@ -1346,11 +1486,46 @@
     if(later&&!done&&!time&&!data?.coverage?.length)return ['later','На потом',detail];
     return ['started','▶ '+(count|| (time>0?fmt(time):'Начато'))+(later?' ★':''),detail];
   }
+  let playlistEdit=null;
+  function playlistNames(rows){
+    const listId=new URLSearchParams(location.search).get('list');
+    const scope='list:'+listId;
+    const data=readLabels(scope),items=new Map();
+    let host=null;
+    for(const row of rows){
+      if(row.parentElement?.closest(playlistRow))continue;
+      const link=row.querySelector('a[href*="watch?"]');
+      const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
+      const title=row.querySelector('#video-title,.yt-lockup-metadata-view-model__title,.yt-lockup-metadata-view-model__title-wrapper h3');
+      const original=title?.textContent.trim().replace(/\s+/g,' ');
+      if(!title)continue;
+      if(!key||!original||!listId){title.removeAttribute('data-yac-name');continue;}
+      host??=row;
+      items.set(key,{key,original});
+      const name=displayName(data,key,original);
+      if(name===original)title.removeAttribute('data-yac-name');
+      else if(title.dataset.yacName!==name)title.dataset.yacName=name;
+    }
+    if(!host){playlistEdit?.remove();return;}
+    if(!playlistEdit){
+      playlistEdit=document.createElement('button');playlistEdit.type='button';
+      playlistEdit.textContent='Названия видео';playlistEdit.title='Переименовать загруженные видео плейлиста';
+    }
+    playlistEdit.className='yac-playlist-edit';
+    playlistEdit.onclick=e=>{
+      e.stopPropagation();e.preventDefault();
+      editLabels(scope,[...items.values()],refreshPlaylists);
+    };
+    const container=host.closest('ytd-playlist-panel-renderer,ytd-playlist-video-list-renderer')||host.parentElement;
+    if(playlistEdit.parentElement!==container)container.prepend(playlistEdit);
+  }
   function refreshPlaylists(){
     const page=location.pathname==='/playlist', watch=location.pathname==='/watch'&&new URLSearchParams(location.search).has('list');
-    if(!page&&!watch)return;
+    if(!page&&!watch){playlistEdit?.remove();return;}
     const selector=page?'ytd-playlist-video-renderer, ytd-playlist-video-list-renderer yt-lockup-view-model':'ytd-playlist-panel-video-renderer, ytd-playlist-panel-renderer yt-lockup-view-model';
-    for(const row of document.querySelectorAll(selector)){
+    const playlistRows=document.querySelectorAll(selector);
+    playlistNames(playlistRows);
+    for(const row of playlistRows){
       if(row.parentElement?.closest(playlistRow))continue;
       const link=row.querySelector('a[href*="watch?"]');
       const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
