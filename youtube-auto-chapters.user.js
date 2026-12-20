@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.6.1
+// @version      1.6.2
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -1162,7 +1162,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.6.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.6.2]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1352,7 +1352,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.6.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.6.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1572,7 +1572,7 @@
       if(row.parentElement?.closest(playlistRow))continue;
       const link=row.querySelector('a[href*="watch?"]');
       const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
-      const title=row.querySelector('#video-title,.yt-lockup-metadata-view-model__title,.yt-lockup-metadata-view-model__title-wrapper h3');
+      const title=row.querySelector('#video-title,.ytLockupMetadataViewModelTitle,.yt-lockup-metadata-view-model__title,.yt-lockup-metadata-view-model__title-wrapper h3,h3 a[href*="watch?"]');
       if(!title)continue;
       const original=renderPlaylistTitle(title,data,listId&&key);
       if(!key||!original||!listId)continue;
@@ -1589,14 +1589,21 @@
       e.stopPropagation();e.preventDefault();
       editLabels(scope,[...items.values()],refreshPlaylists);
     };
-    const container=host.closest('ytd-playlist-panel-renderer,ytd-playlist-video-list-renderer')||host.parentElement;
+    const container=host.closest('ytd-playlist-panel-renderer,ytd-playlist-video-list-renderer,yt-item-section-renderer')||host.parentElement;
     if(playlistEdit.parentElement!==container)container.prepend(playlistEdit);
   }
   function refreshPlaylists(){
     const page=location.pathname==='/playlist', watch=location.pathname==='/watch'&&new URLSearchParams(location.search).has('list');
     if(!page&&!watch){playlistEdit?.remove();return;}
-    const selector=page?'ytd-playlist-video-renderer, ytd-playlist-video-list-renderer yt-lockup-view-model':'ytd-playlist-panel-video-renderer, ytd-playlist-panel-renderer yt-lockup-view-model';
-    const playlistRows=document.querySelectorAll(selector);
+    const selector=page?'ytd-playlist-video-renderer, yt-lockup-view-model':'ytd-playlist-panel-video-renderer, ytd-playlist-panel-renderer yt-lockup-view-model';
+    const listId=new URLSearchParams(location.search).get('list');
+    const playlistRows=[...document.querySelectorAll(selector)].filter(row=>{
+      if(!page||!row.matches('yt-lockup-view-model'))return true;
+      // Modern playlist pages mix generic video cards and recommendations.
+      const link=row.querySelector('h3 a[href*="watch?"]')||row.querySelector('a[href*="watch?"]');
+      const linkedList=link&&new URLSearchParams(link.search).get('list');
+      return linkedList?linkedList===listId:!!row.closest('ytd-playlist-video-list-renderer');
+    });
     playlistNames(playlistRows);
     for(const row of playlistRows){
       if(row.parentElement?.closest(playlistRow))continue;
