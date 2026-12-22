@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.6.2
+// @version      1.7.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -305,6 +305,59 @@
     #yac-sidebar .yac-reset:hover,#yac-panel .yac-reset:hover{background:#d34b4b30!important}
     .yac-tools button.yac-yellow[aria-pressed="true"]{background:#d29b005e!important;color:inherit;box-shadow:inset 0 0 0 1px #d29b00}
     .yac-yellow-message{font-size:12px;padding:2px 10px 5px;opacity:.85}
+    /* The same colors identify progress in both playlist layouts and chapter lists. */
+    :root,#yac-sidebar,#yac-panel,#yac-labels{
+      --yac-paper:#fff;--yac-ink:#192332;--yac-soft:#f0f3f7;--yac-line:#d8dfe8;
+      --yac-green:#087047;--yac-blue:#1857b7;--yac-gold:#915100;--yac-muted:#566375
+    }
+    html[dark],:is(html[dark],ytd-app[dark]) :is(#yac-sidebar,#yac-panel,#yac-labels),ytd-app[dark],#yac-sidebar.yac-overlay{
+      --yac-paper:#1d2128;--yac-ink:#f3f6fa;--yac-soft:#303640;--yac-line:#48505c;
+      --yac-green:#52d69c;--yac-blue:#87baff;--yac-gold:#ffcf65;--yac-muted:#b8c2d0
+    }
+    .yac-playlist-tools{display:flex;align-items:center;gap:14px;box-sizing:border-box;padding:9px 12px;margin:0 0 8px;border:1px solid var(--yac-line);border-radius:13px;background:var(--yac-paper);color:var(--yac-ink);font:600 13px/18px Roboto,Arial,sans-serif;flex-wrap:wrap}
+    .yac-playlist-tools .yac-playlist-edit{margin:0;padding:8px 13px;font-weight:600;background:var(--yac-ink);color:var(--yac-paper);border-radius:9px}
+    .yac-playlist-tools .yac-playlist-edit:hover{opacity:.86}
+    .yac-statuses{flex:1 0 100%;display:flex;gap:4px;flex-wrap:wrap}
+    .yac-statuses button{flex:auto;text-align:center!important;white-space:nowrap}
+    #yac-sidebar .yac-statuses button{padding:5px 6px}
+    #yac-side-search::placeholder,#yac-search::placeholder{color:var(--yac-muted);opacity:1}
+    .yac-total{flex:1;min-width:120px;color:var(--yac-green);font-variant-numeric:tabular-nums}
+    .yac-total::after,.yac-summary::after{content:"";display:block;height:5px;border-radius:4px;margin-top:5px;background:linear-gradient(to right,var(--yac-green) var(--done,0%),var(--yac-line) var(--done,0%))}
+    [data-yac-status="done"],.yac-entry[data-status="done"]{--yac-accent:var(--yac-green);--yac-fill:rgba(20,175,105,.16)}
+    [data-yac-status="started"],.yac-entry[data-partial="true"][data-status=""]{--yac-accent:var(--yac-blue);--yac-fill:rgba(45,133,250,.12)}
+    [data-yac-status="later"],.yac-entry[data-status="later"]{--yac-accent:var(--yac-gold);--yac-fill:rgba(246,175,26,.19)}
+    [data-yac-status]:not([data-yac-status="new"])::after{content:"";position:absolute;inset:1px 0;z-index:2;pointer-events:none;border-radius:9px;background:var(--yac-fill);box-shadow:inset 5px 0 var(--yac-accent),inset 0 0 0 1px var(--yac-accent)}
+    .yac-playlist-badge{position:absolute;top:5px;left:6px;z-index:5;cursor:pointer;border:1px solid #fff9;border-radius:6px;box-shadow:0 1px 4px #0005;padding:3px 6px;background:#35404e;color:white;font:600 12px/16px Roboto,Arial,sans-serif}
+    .yac-playlist-badge[data-state="new"]{font-size:11px;background:#242b36df}
+    .yac-playlist-badge[data-state="done"]{background:#05653d}
+    .yac-playlist-badge[data-state="started"]{background:#154fa6}
+    .yac-playlist-badge[data-state="later"]{background:#ffd264;color:#352100}
+    .yac-playlist-badge:hover{outline:2px solid white}
+    :is(#yac-sidebar,#yac-panel,#yac-labels){color:var(--yac-ink);background:var(--yac-paper);border:1px solid var(--yac-line);border-radius:15px}
+    #yac-sidebar header{border-color:var(--yac-line)}
+    :is(#yac-sidebar,#yac-panel) :is(.yac-tools,.yac-filters,header) button,#yac-labels button:not(:last-child),:is(#yac-sidebar,#yac-panel) .yac-filters select{
+      background:var(--yac-soft);color:var(--yac-ink);border:1px solid transparent;border-radius:8px;font-weight:500;min-height:29px
+    }
+    :is(#yac-sidebar,#yac-panel) :is(.yac-tools,.yac-filters) button[aria-pressed=true]{background:var(--yac-ink)!important;color:var(--yac-paper)!important}
+    :is(#yac-sidebar,#yac-panel,#yac-labels) button:not(:disabled):hover{box-shadow:inset 0 0 0 1px var(--yac-muted)}
+    :is(#yac-side-search,#yac-search,#yac-labels textarea,.yac-note-editor textarea){background:var(--yac-soft);color:var(--yac-ink);border-color:var(--yac-line);border-radius:9px}
+    :is(#yac-sidebar,#yac-panel,#yac-labels,.yac-playlist-tools) :focus-visible{outline:2px solid var(--yac-blue);outline-offset:1px}
+    :is(#yac-sidebar,#yac-panel) .yac-entry{background:var(--yac-fill,transparent);border-left:4px solid var(--yac-accent,transparent)!important;margin:4px 0;padding-right:4px;gap:3px;border-radius:9px}
+    :is(#yac-sidebar,#yac-panel) .yac-entry.yac-active{outline:2px solid var(--yac-blue);outline-offset:-2px}
+    #yac-sidebar .yac-entry.yac-active .yac-jump::before{display:none}
+    :is(#yac-sidebar,#yac-panel) .yac-entry :is(.yac-mark[aria-pressed=false],.yac-note[data-has-note=false]){
+      color:var(--yac-muted)!important;background:var(--yac-paper)!important;border-color:var(--yac-line);box-shadow:none
+    }
+    :is(#yac-sidebar,#yac-panel) .yac-summary{opacity:1;color:var(--yac-muted);font-weight:500;font-variant-numeric:tabular-nums;padding:6px 12px 9px}
+    .yac-settings a{background:var(--yac-soft);border-radius:8px;padding:8px 10px;margin-top:5px;text-decoration:none}
+    .yac-settings a:hover{text-decoration:underline}
+    #yac-sidebar .yac-settings{max-height:min(28vh,215px)}
+    #yac-sidebar{height:min(76vh,760px);max-height:min(76vh,760px)}
+    #yac-sidebar.yac-overlay{max-height:none;height:auto}
+    #yac-sidebar :is(.yac-tools,.yac-filters){gap:5px;padding:4px 10px}
+    #yac-sidebar .yac-title{line-height:1.35}
+    #yac-sidebar .yac-entry .yac-jump{padding:7px 5px;gap:7px}
+    @media(max-height:650px){#yac-sidebar{overflow-y:auto}#yac-side-list{min-height:135px}}
   `;
   function installStyle(){if(!style.isConnected && document.head)document.head.append(style);}
   let id='', chapters=[], signature='', player=null, bar=null, panel=null, markers=null, tip=null, rows=[], active=-2;
@@ -685,7 +738,7 @@
           count++;
           const a=document.createElement('a');a.href='https://www.youtube.com/watch?v='+vid+'&t='+Math.floor(Number(t))+'s';
           const title=r.chapters?.find?.(c=>c.time===Number(t))?.title||'Фрагмент';
-          a.textContent=(r.title||vid)+' — '+fmt(Number(t))+' · '+title+(r.notes?.[t]?' — '+r.notes[t]:'');library.append(a);
+          a.textContent=(directAlias(vid)||r.title||vid)+' — '+fmt(Number(t))+' · '+displayName(readLabels('video:'+vid),timeKey(Number(t)),title)+(r.notes?.[t]?' — '+r.notes[t]:'');library.append(a);
         }
       }
       if(!count)library.append(document.createTextNode(' Нет отложенных глав.'));
@@ -855,6 +908,7 @@
       const i=Number(row.dataset.index),c=chapters[i];if(!c)continue;
       const end=chapters[i+1]?.time??getVideo()?.duration;
       const percent=Math.floor(100*coverageFraction(coverage,c.time,end));
+      row.dataset.partial=String(percent>0&&percent<100);
       const p=row.querySelector('.yac-percent');
       if(p){p.hidden=!settings.progress;p.title='Реально просмотрено: '+percent+'%';p.setAttribute('aria-valuenow',String(percent));p.firstElementChild.style.width=percent+'%';}
       const thumb=row.querySelector('.yac-thumb');if(thumb)thumb.hidden=!settings.thumbs;
@@ -955,7 +1009,7 @@
           data.enabled=true;
         }
         localStorage.setItem(labelPrefix+scope,JSON.stringify(data));
-        dialog.close();changed(data);
+        directAliases=null;dialog.close();changed(data);
       }catch(e){status.textContent=e.message;}
     }
     const prompt='Переведи названия на русский язык с учётом терминологии игры. Используй одинаковый перевод для одинаковых типов предметов. Сохрани первый элемент каждой строки ('+(video?'таймкод':'ID видео')+'), номера и счётчики без изменений. Верни только список без разметки и пояснений.\n\n';
@@ -1025,7 +1079,8 @@
       if(!jumpQueue(times[0]))stopQueue();
       mainFilter?.();sideFilter?.();
     });
-    filters.append(types,play,button('Названия','Изменить названия глав',editChapters));
+    const statuses=document.createElement('div');statuses.className='yac-statuses';
+    filters.append(types,play,button('Названия','Изменить названия глав',editChapters),statuses);
 
     function apply(){
       const yellowActive=queueTime!==null&&!queueSelection;
@@ -1046,11 +1101,12 @@
         while(n&&!n.classList.contains('yac-group')){if(!n.hidden)visible=true;n=n.nextElementSibling;}g.hidden=!visible;
       }
       const done=chapters.filter(c=>statusOf(c)==='done').length,later=chapters.filter(c=>statusOf(c)==='later').length;
+      summary.style.setProperty('--done',100*done/(chapters.length||1)+'%');
       summary.textContent='Просмотрено: '+done+' / '+chapters.length+' · На потом: '+later;
       for(const [b,key] of buttons)b.setAttribute('aria-pressed',String(key===filter));
     }
     for(const [key,label] of [['all','Все'],['later','★ На потом'],['done','✓ Просмотрено'],['new','Не отмечено']]){
-      const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(queueSelection||(queueTime!==null&&key!=='later'))stopQueue();selected=key;apply();});buttons.push([b,key]);filters.append(b);
+      const b=button(label,label,()=>{if(entries===sideRows)sideRevealIndex=-1;if(queueSelection||(queueTime!==null&&key!=='later'))stopQueue();selected=key;apply();});buttons.push([b,key]);statuses.append(b);
     }
     search.addEventListener('input',()=>{if(entries===sideRows)sideRevealIndex=-1;stopQueue();apply();});
     apply.reset=()=>{selected='all';types.value='';search.value='';apply();};
@@ -1162,7 +1218,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.6.2]',message,details);
+    console.info('[YouTube Auto Chapters 1.7.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -1352,7 +1408,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.6.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.7.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -1481,7 +1537,7 @@
     recoverPlaylist(id,next.length<2);
     const spec=playerResponse()?.storyboards?.playerStoryboardSpecRenderer?.spec||'';
     const sig=id+'\n'+duration+'\n'+JSON.stringify(next.map(c=>[c.time,c.title,c.group]))+'\n'+spec+'\n'+JSON.stringify(native.map(c=>[c.time,c.thumb]));
-    if(sig!==signature){const reopen=sideOpen;clear();signature=sig;thumbSpec=spec;thumbMap=new Map(native.filter(c=>c.thumb).map(c=>[c.time,c.thumb]));if(next.length<2)return;chapters=next;const title=playerResponse()?.videoDetails?.title||document.title.replace(/ - YouTube$/,'');const newCatalog=new Map(next.map(c=>[c.time,{time:c.time,title:c.title}]));for(const c of chapterCatalog)if(marks[c.time]==='later'&&!newCatalog.has(c.time))newCatalog.set(c.time,c);const catalog=[...newCatalog.values()].sort((a,b)=>a.time-b.time);if(videoTitle!==title||JSON.stringify(chapterCatalog)!==JSON.stringify(catalog)){videoTitle=title;chapterCatalog=catalog;dirty=true;saveMarks();}checkWatched(duration);log('chapters loaded',{count:chapters.length,video:id,source:parsed.length>=2?'description':'native',nativeCount:native.length,nativeMatches:sameBoundaries(chapters,native),skipDone:settings.skipDone});if(reopen)setSideOpen(true);}
+    if(sig!==signature){const reopen=sideOpen;clear();signature=sig;thumbSpec=spec;thumbMap=new Map(native.filter(c=>c.thumb).map(c=>[c.time,c.thumb]));if(next.length<2)return;chapters=next;const title=playerResponse()?.videoDetails?.title||(tabAlias?.original||document.title).replace(/ - YouTube$/,'');const newCatalog=new Map(next.map(c=>[c.time,{time:c.time,title:c.title}]));for(const c of chapterCatalog)if(marks[c.time]==='later'&&!newCatalog.has(c.time))newCatalog.set(c.time,c);const catalog=[...newCatalog.values()].sort((a,b)=>a.time-b.time);if(videoTitle!==title||JSON.stringify(chapterCatalog)!==JSON.stringify(catalog)){videoTitle=title;chapterCatalog=catalog;dirty=true;saveMarks();}checkWatched(duration);log('chapters loaded',{count:chapters.length,video:id,source:parsed.length>=2?'description':'native',nativeCount:native.length,nativeMatches:sameBoundaries(chapters,native),skipDone:settings.skipDone});if(reopen)setSideOpen(true);}
     trackVideo(v);
     if(!restoring)updatePosition(v);
     if(chapters.length<2)return;
@@ -1537,10 +1593,10 @@
     const detail=[count?'Готово глав '+count:'',later?'На потом '+later:'',time>0?'Позиция '+fmt(time):''].filter(Boolean).join(' · ');
     if(manual||complete)return ['done','✓ Готово',detail];
     if(!started)return ['new','Не начато',''];
-    if(later&&!done&&!time&&!data?.coverage?.length)return ['later','На потом',detail];
+    if(later&&!done&&!time&&!data?.coverage?.length)return ['later','★ На потом',detail];
     return ['started','▶ '+(count|| (time>0?fmt(time):'Начато'))+(later?' ★':''),detail];
   }
-  let playlistEdit=null;
+  let playlistEdit=null,playlistTools=null,playlistTotal=null;
   // Browser Find indexes rendered text nodes. Keep YouTube's links and spans in place.
   const playlistText=new WeakMap();
   function renderPlaylistTitle(title,data,key){
@@ -1563,6 +1619,51 @@
     }
     return original;
   }
+  // A direct watch link has no playlist context. Only use unambiguous aliases.
+  let directAliases=null;
+  function directAlias(key){
+    if(!directAliases){
+      directAliases=new Map();
+      try{
+        const prefix=labelPrefix+'list:';
+        for(const k of Object.keys(localStorage)){
+          if(!k.startsWith(prefix))continue;
+          const data=readLabels(k.slice(labelPrefix.length));
+          if(!data.enabled)continue;
+          for(const [vid,name] of Object.entries(data.names)){
+            if(typeof name!=='string'||!name)continue;
+            const conflict=directAliases.has(vid)&&directAliases.get(vid)!==name;
+            directAliases.set(vid,conflict?'':name);
+          }
+        }
+      }catch{}
+    }
+    return directAliases.get(key);
+  }
+  let tabAlias=null;
+  function refreshWatchTitle(listId){
+    const key=getId();
+    if(tabAlias&&document.title!==tabAlias.shown)tabAlias=null;
+    const name=key&&(listId?displayName(readLabels('list:'+listId),key,''):directAlias(key));
+    if(tabAlias&&(!name||key!==tabAlias.key||name!==tabAlias.name)){
+      document.title=tabAlias.original;tabAlias=null;
+    }
+    if(!key)return;
+    const flexy=document.querySelector('ytd-watch-flexy:not([hidden])');
+    const actual=flexy?.getAttribute('video-id');
+    if(actual&&actual!==key)return;
+    const data={enabled:!!name,names:{[key]:name}};
+    for(const heading of document.querySelectorAll('ytd-watch-metadata h1, ytd-video-primary-info-renderer h1, #above-the-fold #title h1, #info-contents h1.title')){
+      if(heading.closest('ytd-watch-flexy[hidden]'))continue;
+      const title=heading.querySelector('yt-formatted-string,yt-attributed-string')||heading;
+      const original=renderPlaylistTitle(title,data,key);
+      if(name&&original&&!tabAlias&&document.title.includes(original)){
+        const before=document.title,shown=before.replace(original,()=>name);
+        tabAlias={original:before,shown,key,name};
+        document.title=shown;
+      }
+    }
+  }
   function playlistNames(rows){
     const listId=new URLSearchParams(location.search).get('list');
     const scope='list:'+listId;
@@ -1579,9 +1680,13 @@
       host??=row;
       items.set(key,{key,original});
     }
-    if(!host){playlistEdit?.remove();return;}
+    if(!host){playlistTools?.remove();return;}
     if(!playlistEdit){
-      playlistEdit=document.createElement('button');playlistEdit.type='button';
+      playlistTools=document.createElement('div');playlistTools.className='yac-playlist-tools';
+      playlistTotal=document.createElement('div');playlistTotal.className='yac-total';
+      playlistTotal.title='Готовые видео среди загруженных роликов';
+      playlistEdit=document.createElement('button');
+      playlistTools.append(playlistTotal,playlistEdit);playlistEdit.type='button';
       playlistEdit.textContent='Названия видео';playlistEdit.title='Переименовать загруженные видео плейлиста';
     }
     playlistEdit.className='yac-playlist-edit';
@@ -1590,11 +1695,12 @@
       editLabels(scope,[...items.values()],refreshPlaylists);
     };
     const container=host.closest('ytd-playlist-panel-renderer,ytd-playlist-video-list-renderer,yt-item-section-renderer')||host.parentElement;
-    if(playlistEdit.parentElement!==container)container.prepend(playlistEdit);
+    if(playlistTools.parentElement!==container)container.prepend(playlistTools);
   }
   function refreshPlaylists(){
     const page=location.pathname==='/playlist', watch=location.pathname==='/watch'&&new URLSearchParams(location.search).has('list');
-    if(!page&&!watch){playlistEdit?.remove();return;}
+    refreshWatchTitle(new URLSearchParams(location.search).get('list'));
+    if(!page&&!watch){playlistTools?.remove();return;}
     const selector=page?'ytd-playlist-video-renderer, yt-lockup-view-model':'ytd-playlist-panel-video-renderer, ytd-playlist-panel-renderer yt-lockup-view-model';
     const listId=new URLSearchParams(location.search).get('list');
     const playlistRows=[...document.querySelectorAll(selector)].filter(row=>{
@@ -1610,7 +1716,7 @@
       const link=row.querySelector('a[href*="watch?"]');
       const key=link?.getAttribute('href')?.match(/[?&]v=([\w-]{11})(?:&|$)/)?.[1];
       let b=row.querySelector('.yac-playlist-badge');
-      if(!key){b?.remove();continue;}
+      if(!key){b?.remove();delete row.dataset.yacStatus;continue;}
       let raw,manual;
       try{raw=localStorage.getItem(storePrefix+key);manual=localStorage.getItem(playlistManual+key)==='1';}catch{continue;}
       const old=badgeCache.get(row);
@@ -1621,7 +1727,7 @@
       if(!b){
         b=document.createElement('button');b.type='button';b.className='yac-playlist-badge';
         if(getComputedStyle(row).position==='static')row.style.position='relative';
-        b.style.cssText='position:absolute;top:5px;left:5px;z-index:5;padding:3px 6px;border:1px solid #ffffff55;border-radius:6px;color:white;font:600 11px/14px system-ui;cursor:pointer;box-shadow:0 1px 3px #0005';
+
         b.onclick=e=>{
           e.preventDefault();e.stopPropagation();
           const item=b.dataset.video;
@@ -1637,15 +1743,29 @@
         if(thumb&&thumb.offsetWidth)b.style.left=Math.max(5,Math.round(thumb.getBoundingClientRect().left-row.getBoundingClientRect().left)+4)+'px';
       }
       b.dataset.video=key;b.dataset.state=state;
-      b.style.background={done:'#12633c',started:'#1356a4',new:'#34373e',later:'#855600'}[state];
+      row.dataset.yacStatus=state;
       b.textContent=label;b.style.cursor=state==='done'&&!manual?'default':'pointer';
       b.title=[detail,manual?'Снять ручную отметку':state==='done'?'Все главы отмечены':'Отметить видео готовым'].filter(Boolean).join('\n');
       b.setAttribute('aria-label',label+'. '+b.title);
       badgeCache.set(row,{key,raw,manual,button:b});
     }
+    if(playlistTotal&&playlistTools.isConnected){
+      let total=0,done=0;
+      for(const row of playlistRows){
+        if(!row.dataset.yacStatus)continue;
+        total++;
+        if(row.dataset.yacStatus==='done')done++;
+      }
+      const text='Готово '+done+' из '+total;
+      if(playlistTotal.textContent!==text){
+        playlistTotal.textContent=text;
+        playlistTotal.style.setProperty('--done',100*done/(total||1)+'%');
+      }
+    }
   }
   setInterval(refreshPlaylists,1500);
+  refreshPlaylists();
   document.addEventListener('yt-navigate-finish',refreshPlaylists);
-  window.addEventListener('storage',e=>{if(e.key?.startsWith(playlistManual))refreshPlaylists();});
+  window.addEventListener('storage',e=>{if(!e.key||e.key.startsWith(labelPrefix)){directAliases=null;refreshPlaylists();}else if(e.key.startsWith(playlistManual))refreshPlaylists();});
   setInterval(tick,500);tick();
 })();
