@@ -5,6 +5,25 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('caption OCR uses the item number and respects playlist terminology', () => {
+  const {captionName} = require('./youtube-auto-chapters.user.js');
+  const read = (text,profile=jedi)=>captionName({text,confidence:81},profile);
+  assert.equal(read('#3\nPLAYER LOCATION\nDatabank #2 (Ancient Crypt) - Right after'),'Банк данных №2');
+  assert.equal(read('Chest #1 (Justice Grip) - In the first room'),'Сундук №1');
+  assert.equal(read('Treasure #12',guideProfile({types:'Клад = Treasure'})),'Клад №12');
+  assert.equal(read('Сундук № 4'),'Сундук №4');
+  assert.deepEqual(itemTypes(read('Chest #1'),jedi),['Сундук']);
+});
+
+test('unrelated screen text requires an explicit selection', () => {
+  const {captionName} = require('./youtube-auto-chapters.user.js');
+  const region={text:'Hidden passage',confidence:87};
+  assert.equal(captionName(region,jedi),'');
+  assert.equal(captionName(region,jedi,true),'Hidden passage');
+  assert.equal(captionName({...region,confidence:12},jedi,true),'');
+  assert.equal(captionName({text:'#3\nLEVEL A\n519 m',confidence:87},jedi),'');
+});
+
 test('frame markers require a blue background, a hash and a stable white number', () => {
   const {counterMask, sameCounter} = require('./youtube-auto-chapters.user.js');
   function sample(x,blue=true,hash=true) {
