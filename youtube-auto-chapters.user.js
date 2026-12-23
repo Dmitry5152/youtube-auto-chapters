@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.4
+// @version      1.14.5
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -1848,7 +1848,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.4]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.5]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2047,7 +2047,10 @@
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
     let captionScan=null;
     try{captionScan=JSON.parse(sessionStorage.getItem('yac:lastOCR:'+id));}catch{}
-    const data=JSON.stringify({captionScan,version:'1.14.4',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
+      .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
+      .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
+    const data=JSON.stringify({playerTitles,captionScan,version:'1.14.5',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2601,6 +2604,62 @@
     }
     return directAliases.get(key);
   }
+  const playerTitleSelector='.ytp-title-link,.ytp-title-fullerscreen-link,.ytp-title-expanded-title,.ytp-fullscreen-title,.ytp-fullscreen-title-text,.ytp-fullscreen-title-link,.ytp-title-text,.ytp-title-text a,.ytp-fullscreen-title a';
+  const playerTitleAttrs=new WeakMap();
+  function playerTitleAttributes(el,name,original,key){
+    const attrs=playerTitleAttrs.get(el)||{};
+    for(const attr of ['title','aria-label']){
+      const value=el.getAttribute(attr),saved=attrs[attr];
+      const raw=saved&&saved.shown===value?(saved.key===key?saved.raw:original):value;
+      if(!raw||normal(raw)!==normal(original)){delete attrs[attr];continue;}
+      const shown=name||raw;
+      if(shown!==raw)attrs[attr]={shown,raw,key};else delete attrs[attr];
+      if(shown!==value)el.setAttribute(attr,shown);
+    }
+    playerTitleAttrs.set(el,attrs);
+  }
+  let watchedMovie=null,titleFrame=0;
+  const titleObserver=new MutationObserver(records=>{
+    if(titleFrame||!records.some(r=>{
+      const el=r.target.nodeType===Node.TEXT_NODE?r.target.parentElement:r.target;
+      return el&&!el.closest('#yac-sidebar,#yac-panel,#yac-frames,.ytp-caption-window-container,.ytp-time-display,.ytp-progress-bar')&&
+        (r.type==='childList'||el.closest(playerTitleSelector+',.ytp-chrome-top,[class*="title"]')||playlistText.has(r.target));
+    }))return;
+    titleFrame=requestAnimationFrame(()=>{
+      titleFrame=0;
+      refreshWatchTitle(new URLSearchParams(location.search).get('list'));
+    });
+  });
+  function syncPlayerTitle(movie,data,key,name,heading){
+    const full=movie&&(document.fullscreenElement||movie.classList.contains('ytp-fullscreen')||movie.closest('ytd-watch-flexy[fullscreen]'));
+    const watch=full&&name?movie:null;
+    if(watch!==watchedMovie){
+      titleObserver.disconnect();watchedMovie=watch;
+      if(watch)titleObserver.observe(watch,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title','aria-label']});
+    }
+    if(!movie||movie.matches('.ad-showing,.ad-interrupting'))return;
+    const originals=new Set([playerResponse()?.videoDetails?.title,heading].filter(Boolean).map(normal));
+    for(const el of movie.querySelectorAll(playerTitleSelector)){
+      if(el.querySelector(playerTitleSelector+',button'))continue;
+      const original=renderPlaylistTitle(el,data,key);
+      if(original)originals.add(normal(original));
+      playerTitleAttributes(el,name,original,key);
+    }
+    // Alternate fullscreen headers can be custom elements alongside control buttons.
+    const root=full?movie:movie.querySelector('.ytp-chrome-top');
+    if(!root)return;
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    for(let node=walker.nextNode();node;node=walker.nextNode()){
+      const el=node.parentElement,saved=playlistText.get(node);
+      if(!el||el.closest('.ytp-ce-element,.ytp-endscreen-content,.ytp-caption-window-container,[id^="yac-"],.ytp-videowall-still,.ytp-playlist-menu'))continue;
+      if(el.closest(playerTitleSelector)&&!el.closest(playerTitleSelector).querySelector('button'))continue;
+      const raw=saved&&node.data===saved.shown?saved.raw:node.data;
+      if(!raw.trim()||(!originals.has(normal(raw))&&!(saved&&node.data===saved.shown)))continue;
+      if(name&&name!==raw)playlistText.set(node,{raw,shown:name});else playlistText.delete(node);
+      if(node.data!==(name||raw))node.data=name||raw;
+      playerTitleAttributes(el,name,raw,key);
+    }
+  }
   let tabAlias=null;
   function refreshWatchTitle(listId){
     const key=getId();
@@ -2609,33 +2668,25 @@
     if(tabAlias&&(!name||key!==tabAlias.key||name!==tabAlias.name)){
       document.title=tabAlias.original;tabAlias=null;
     }
-    if(!key)return;
+    if(!key){titleObserver.disconnect();watchedMovie=null;return;}
     const flexy=document.querySelector('ytd-watch-flexy:not([hidden])');
     const actual=flexy?.getAttribute('video-id');
     if(actual&&actual!==key)return;
     const data={enabled:!!name,names:{[key]:name}};
     const movie=document.getElementById('movie_player');
-    if(movie&&!movie.classList.contains('ad-showing')){
-      const selector='.ytp-title-link,.ytp-fullscreen-title,.ytp-fullscreen-title-text,.ytp-fullscreen-title-link,.ytp-title-text,.ytp-title-text a,.ytp-fullscreen-title a';
-      for(const el of movie.querySelectorAll(selector)){
-        if(el.querySelector(selector+',button'))continue;
-        renderPlaylistTitle(el,data,key);
-      }
-      const original=playerResponse()?.videoDetails?.title;
-      if(original)for(const el of movie.querySelectorAll('.ytp-chrome-top :is(span,a,div),.ytp-chrome-top-buttons :is(span,a,div)')){
-        if(!el.childElementCount&&(el.textContent.trim()===original||playlistText.has(el.firstChild)))renderPlaylistTitle(el,data,key);
-      }
-    }
+    let headingTitle="";
     for(const heading of document.querySelectorAll('ytd-watch-metadata h1, ytd-video-primary-info-renderer h1, #above-the-fold #title h1, #info-contents h1.title')){
       if(heading.closest('ytd-watch-flexy[hidden]'))continue;
       const title=heading.querySelector('yt-formatted-string,yt-attributed-string')||heading;
       const original=renderPlaylistTitle(title,data,key);
+      headingTitle||=original;
       if(name&&original&&!tabAlias&&document.title.includes(original)){
         const before=document.title,shown=before.replace(original,()=>name);
         tabAlias={original:before,shown,key,name};
         document.title=shown;
       }
     }
+    syncPlayerTitle(movie,data,key,name,headingTitle);
   }
   const indexPrefix='yac:index:v1:';
   function stored(key){
