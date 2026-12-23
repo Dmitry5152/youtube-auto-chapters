@@ -1,9 +1,23 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {category, parseLabels, watchJson, translateItems, itemStats, planetOf,
+const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, uniqueTerms, termChanges,
   guideProfile, groupOf, guideDone, guideCatalog, itemTypes, mergeBookmarkRecord, titleTranslator,
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
+
+test('one AI line per item, partial import across videos preserves numbers and compound chapters', () => {
+  const rows=['Intro','Essence 1','Treasure 7 & Essence 2','Essence 1/3'].map((initial,i)=>({
+    video:i<2?'a':'b',time:String(i),initial,original:initial
+  }));
+  const terms=uniqueTerms(rows);
+  assert.deepEqual(terms.map(t=>t.original),['Essence','Treasure']);
+  const changes=termChanges(rows,terms,'T1 Эссенция');
+  assert.equal(changes.get('a').get('1'),'Эссенция 1');
+  assert.equal(changes.get('b').get('2'),'Treasure 7 & Эссенция 2');
+  assert.equal(changes.get('b').get('3'),'Эссенция 1/3');
+  assert.throws(()=>termChanges(rows,terms,'T3 Другой'));
+  assert.throws(()=>termChanges(rows,terms,'T1 A\nT1 B'));
+});
 
 test('AI prompt includes the right keys, user glossary and unmodified input', () => {
   for (const [kind,key] of [['videos','abcdefghijk'],['chapters','0:00'],['batch','abcdefghijk@0:00']]) {
