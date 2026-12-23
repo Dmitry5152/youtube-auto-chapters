@@ -1,6 +1,32 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {category, parseLabels, watchJson} = require('./youtube-auto-chapters.user.js');
+const {category, parseLabels, watchJson, translateItems, itemStats, planetOf} = require('./youtube-auto-chapters.user.js');
+
+test('one marked chapter can contain three collectibles', () => {
+  const title = 'Databank 2, Treasure 2 & Essence 1';
+  const translated = translateItems(title);
+  assert.equal(translated, 'Банк данных 2, Сокровище 2 и Эссенция 1');
+  for (const name of [title, translated]) {
+    const stats = itemStats([{title:name, done:true}, {title:'Treasure 9', done:false}]);
+    assert.equal(stats.size, 3);
+    assert.deepEqual(stats.get('сокровище'), {label:'Сокровище', done:1, total:2});
+    assert.equal(stats.get('банк данных').done, 1);
+    assert.equal(stats.get('эссенция').total, 1);
+  }
+});
+
+test('planet grouping handles aliases, originals and unknown names', () => {
+  assert.equal(planetOf('Джеда: Засушливые равнины', 'Arid Flats'), 'Джеда');
+  assert.equal(planetOf('Локация', 'Koboh - Outpost'), 'Кобо');
+  assert.equal(planetOf('Кобох: Шахта'), 'Кобо');
+  assert.equal(planetOf('Кобольд'), 'Другие локации');
+});
+
+test('chapter editor accepts padded timestamps and detects equivalent duplicates', () => {
+  const rows = [{key:'1:37', original:'Chest 1'}];
+  assert.equal(parseLabels('01:37 Сундук 1', rows).get('1:37'), 'Сундук 1');
+  assert.throws(() => parseLabels('01:37 A\n1:37 B', rows), /повторяется/);
+});
 
 test('watch page recovery reads only JSON and handles braces in descriptions', () => {
   const data = {videoDetails:{shortDescription:'0:00 "}"\n0:20 Box {1}'}};
