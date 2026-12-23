@@ -5,6 +5,21 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('intro uses previous playback coverage and does not renumber collectibles', () => {
+  const {withIntro,frameList,isWatched}=require('./youtube-auto-chapters.user.js');
+  const saved=frameList('0:10 Банк данных №1\n0:35 Сундук №1',220);
+  const list=withIntro(saved);
+  assert.deepEqual(list[0],{time:0,title:'Начало',group:''});
+  assert.deepEqual(list.slice(1),saved);
+  assert.equal(saved[0].time,10);
+  assert.equal(isWatched([[0,80.874]],0,list[1].time),true);
+  assert.equal(isWatched([[10,80]],0,list[1].time),false);
+  assert.deepEqual([...itemStats(list,jedi).keys()],['банк данных','сундук']);
+  assert.equal(withIntro(list),list);
+  assert.equal(withIntro([]).length,0);
+  assert.equal(withIntro(saved.slice(0,1)).length,1);
+});
+
 test('caption OCR uses the item number and respects playlist terminology', () => {
   const {captionName} = require('./youtube-auto-chapters.user.js');
   const read = (text,profile=jedi)=>captionName({text,confidence:81},profile);

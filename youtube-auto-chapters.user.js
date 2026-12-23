@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.3
+// @version      1.14.4
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -212,6 +212,7 @@
     return 'Без группы';
   }
   function itemTypes(title,profile=guideProfile()){
+    if(title==='Начало')return [];
     const unwrap=s=>s.trim().replace(/^(?:#?\d+[.)\-:]?\s*)?\(([^()]*)\)$/,'$1');
     const parts=unwrap(title).split(/(?<=[\d)\]])\s*(?:[,;&+]|\s+(?:и|and)\s+)\s*(?=[#№\p{L}\d])/iu);
     const found=[],seen=new Set();
@@ -415,6 +416,11 @@
     }
     return delta<total*0.15;
   }
+  // Add the intro at playback time only. OCR and saved item numbers stay unchanged.
+  function withIntro(list){
+    if(list.length<2||list[0].time<=0)return list;
+    return [{time:0,title:'Начало',group:''},...list];
+  }
   function frameList(text,duration){
     const lines=text.split(/\r?\n/).filter(s=>s.trim());
     const list=lines.map((line,i)=>{
@@ -518,7 +524,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -1842,7 +1848,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.3]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.4]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2041,7 +2047,7 @@
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
     let captionScan=null;
     try{captionScan=JSON.parse(sessionStorage.getItem('yac:lastOCR:'+id));}catch{}
-    const data=JSON.stringify({captionScan,version:'1.14.3',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({captionScan,version:'1.14.4',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2436,7 +2442,7 @@
     const restoring=processReloadResume(v);
     const native=nativeChapterData(),parsed=descriptionChapters(id,p,duration);
     const visual=savedFrames(id,duration);
-    const next=visual.length>=2?visual:(parsed.length>=2?parsed:native.filter(c=>c.time<duration));
+    const next=withIntro(visual.length>=2?visual:(parsed.length>=2?parsed:native.filter(c=>c.time<duration)));
     recoverPlaylist(id,next.length<2);
     if(next.length<2){
       if(signature)clear();
