@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.1
+// @version      1.14.2
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -455,6 +455,9 @@
     return '';
   }
   const unnamedFrame=c=>/^Предмет\s+\d+$/i.test(c.title);
+  function captionCandidates(list,known,checkPairs){
+    return list.filter(c=>unnamedFrame(c)||(checkPairs&&known.has(c.title.split(' №')[0])&&/^[^№]+ №\d+$/.test(c.title)));
+  }
   // Runs in a dedicated worker with the integrity-checked Tesseract.js core.
   function captionWorker(){
     let core,api;
@@ -538,7 +541,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -1862,7 +1865,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.2]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2053,13 +2056,15 @@
       const requiredStart=completionStart(c,end,introSkips),requiredLength=end-requiredStart;
       const effectiveCoverage=mark==='new'?(rewatchCoverage[c.time]||[]):coverage;
       const requiredWatched=requiredLength*coverageFraction(effectiveCoverage,requiredStart,end);
-      return {start:c.time,end:round(end),title:c.title,current:i===index,mark,watchedSeconds:round(watched),missingSeconds:round(Math.max(0,length-watched)),percent:round(100*coverageFraction(coverage,c.time,end)),introSkippedSeconds:round(requiredStart-c.time),remainingRequiredSeconds:round(Math.max(0,requiredLength-requiredWatched)),eligibleForAutomaticMark:mark!=='done'&&mark!=='later',rewatchRequired:mark==='new',rewatchSeconds:mark==='new'?round(length*coverageFraction(effectiveCoverage,c.time,end)):null,fullyWatched:isWatched(coverage,c.time,end),complete:isWatched(effectiveCoverage,requiredStart,end)};
+      return {start:c.time,end:round(end),title:c.title,displayTitle:chapterName(c),current:i===index,mark,watchedSeconds:round(watched),missingSeconds:round(Math.max(0,length-watched)),percent:round(100*coverageFraction(coverage,c.time,end)),introSkippedSeconds:round(requiredStart-c.time),remainingRequiredSeconds:round(Math.max(0,requiredLength-requiredWatched)),eligibleForAutomaticMark:mark!=='done'&&mark!=='later',rewatchRequired:mark==='new',rewatchSeconds:mark==='new'?round(length*coverageFraction(effectiveCoverage,c.time,end)):null,fullyWatched:isWatched(coverage,c.time,end),complete:isWatched(effectiveCoverage,requiredStart,end)};
     })};
   }
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.14.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    let captionScan=null;
+    try{captionScan=JSON.parse(sessionStorage.getItem('yac:lastOCR:'+id));}catch{}
+    const data=JSON.stringify({captionScan,version:'1.14.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2311,6 +2316,7 @@
       if(!alive()||v.seeking||player.classList.contains('ytp-live')||playerResponse()?.videoDetails?.isLive){
         status.textContent='Дождитесь загрузки обычного видео без рекламы.';return;
       }
+      const report={time:new Date().toISOString(),mode:checkPairs?'pairs':box?'region':namesOnly?'names':'scan',stage:'frames',updated:0};
       const controller=new AbortController();
       const task={key,controller},origin=v.currentTime,resume=!v.paused;
       const canvas=make('canvas');canvas.width=120;canvas.height=75;
@@ -2373,31 +2379,40 @@
         }
         const list=frameList(area.value,duration);
         const profile=currentProfile(),known=new Set([...parseRules(jediItems).values(),...profile.types.values()]);
-        const pending=checkPairs?list.filter(c=>known.has(c.title.split(' №')[0])&&/^[^№]+ №\d+$/.test(c.title)):list.filter(unnamedFrame);
+        const pending=captionCandidates(list,known,checkPairs);
         if(checkPairs&&!pending.length){status.textContent='Нет одиночных названий с номером для проверки.';return;}
         if(!pending.length){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
+        report.stage='loading';report.candidates=pending.length;
         if(!checkPairs)names.hidden=false;
         status.textContent='Загрузка распознавания текста…';
         const timer=setTimeout(()=>controller.abort(),45000);
         let read;
         try{read=await captionReader(controller.signal);}finally{clearTimeout(timer);}
+        report.stage='reading';
         let done=0;
         for(const [index,c] of pending.entries()){
+          report.at=c.time;
           const next=list[list.indexOf(c)+1]?.time??duration;
           status.textContent='Читаю подписи · '+(index+1)+' из '+pending.length;
           const time=c.time+Math.min(1.6,(next-c.time)*.5);
-          await sample(time);
-          let name='';
-          if(box){
-            name=captionName(await read(captionCrop(v,box),'6'),profile,true);
-          }else{
-            name=captionName(await read(captionCrop(v,[0,.84,.85,.16],true),'6'),profile);
-            if(!name||!known.has(name.split(' №')[0])){
-              name=captionName(await read(captionCrop(v,[0,.84,.52,.16],true),'6'),profile)||name;
+          async function readAt(t){
+            await sample(t);
+            let name='';
+            if(box){
+              name=captionName(await read(captionCrop(v,box),'6'),profile,true);
+            }else{
+              name=captionName(await read(captionCrop(v,[0,.84,.85,.16],true),'6'),profile);
+              if(!name||!known.has(name.split(' №')[0])){
+                name=captionName(await read(captionCrop(v,[0,.84,.52,.16],true),'6'),profile)||name;
+              }
+              if(!name)name=captionName(await read(captionCrop(v,[0,0,1,1]),'11'),profile);
             }
-            if(!name)name=captionName(await read(captionCrop(v,[0,0,1,1]),'11'),profile);
+            return name;
           }
-          if(checkPairs){
+          let name=await readAt(time);
+          // Some guides show the number before the caption appears.
+          if(!name&&!box&&next-c.time>5)name=await readAt(c.time+Math.min(7,(next-c.time)*.7));
+          if(checkPairs&&!unnamedFrame(c)){
             const parts=name.split(' и ');
             if(parts.length<2||!parts.includes(c.title))continue;
           }
@@ -2405,20 +2420,23 @@
             if(picker.hidden&&alive())offerRegion();
             continue;
           }
-          c.title=name;done++;
+          c.title=name;done++;report.updated=done;
           area.value=list.map(item=>fmt(item.time)+' '+item.title).join('\n');
           refreshNumbers(list,profile);
         }
+        report.stage='complete';report.unresolved=list.filter(unnamedFrame).map(c=>c.time);
+        names.hidden=!report.unresolved.length;
         if(checkPairs){
           status.textContent='Проверено глав: '+pending.length+' · Дополнено: '+done+'. Проверьте список перед сохранением.';
           return;
         }
-        names.hidden=done===pending.length;
         status.textContent='Глав: '+list.length+' · Распознано: '+done+' из '+pending.length+
           (names.hidden?'. Проверьте названия перед сохранением.':'. Для пропусков выделите подпись ниже или впишите название вручную.');
       }catch(e){
+        report.error=controller.signal.aborted?'stopped':String(e.message).slice(0,160);
         status.textContent=controller.signal.aborted?'Анализ остановлен.':e.name==='SecurityError'?'Браузер запретил чтение кадров. Можно ввести главы вручную.':(namesOnly||found.length>=2)?'Не удалось прочитать названия. Проверьте список или повторите попытку. '+e.message:e.message;
       }finally{
+        try{sessionStorage.setItem('yac:lastOCR:'+key,JSON.stringify(report));}catch{}
         controller.abort();
         try{if(alive()&&v.currentTime!==origin)await sample(origin,true);}catch{status.textContent+=' Не удалось восстановить позицию.';}
         scanning=null;lastSample=null;pairs.disabled=names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;

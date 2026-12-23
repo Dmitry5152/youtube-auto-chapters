@@ -29,6 +29,19 @@ test('one frame can name two collectibles with a shared completion mark', () => 
   ]);
 });
 
+test('checking pairs also reads all eight saved placeholders without moving timestamps', () => {
+  const {captionCandidates}=require('./youtube-auto-chapters.user.js');
+  const known=new Set(jedi.types.values());
+  const times=[10,35,60,77,95,137,166,188];
+  const list=times.map((time,i)=>({time,title:'Предмет '+(i+1)}));
+  assert.deepEqual(captionCandidates(list,known,true).map(c=>c.time),times);
+  list[0].title='Моя глава';
+  list[4].title='Сокровище №2 и Банк данных №3';
+  list[5].title='Сокровище №3';
+  assert.deepEqual(captionCandidates(list,known,true).map(c=>c.time),[35,60,77,137,166,188]);
+  assert.deepEqual(captionCandidates(list,known,false).map(c=>c.time),[35,60,77,166,188]);
+});
+
 test('unrelated screen text requires an explicit selection', () => {
   const {captionName} = require('./youtube-auto-chapters.user.js');
   const region={text:'Hidden passage',confidence:87};
