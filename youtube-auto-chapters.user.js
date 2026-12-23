@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.6
+// @version      1.14.7
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -1860,7 +1860,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.6]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.7]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2057,12 +2057,13 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    let captionScan=null;
+    let captionScan=null,lastCaptionFailure=null;
     try{captionScan=JSON.parse(sessionStorage.getItem('yac:lastOCR:'+id));}catch{}
+    try{lastCaptionFailure=JSON.parse(sessionStorage.getItem('yac:failedOCR:'+id));}catch{}
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,version:'1.14.6',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.14.7',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2242,7 +2243,18 @@
     area.placeholder='0:00 Предмет 1\n0:30 Предмет 2';
     area.setAttribute('aria-label','Таймкоды и названия глав');
     status.setAttribute('role','status');
-    const alive=()=>key===id&&validPositionVideo(v)&&Math.abs(v.duration-duration)<0.5;
+    function interruption(){
+      if(getId()!==key||key!==id||markVideo!==key)return 'Открыт другой ролик.';
+      if(ad())return 'Началась реклама. Повторите после её окончания.';
+      if(!v.isConnected||v!==getVideo())return 'YouTube заменил плеер. Откройте «По кадрам» заново.';
+      try{
+        const actual=player?.getVideoData?.()?.video_id;
+        if(actual&&actual!==key)return 'Плеер переключился на другой ролик.';
+      }catch{}
+      return '';
+    }
+    const ready=()=>Number.isFinite(v.currentTime)&&Number.isFinite(v.duration)&&v.duration>0&&Math.abs(v.duration-duration)<0.5;
+    const alive=()=>!interruption()&&ready();
     function save(remove){
       if(scanning||!alive())return;
       try{
@@ -2324,12 +2336,26 @@
       const canvas=make('canvas');canvas.width=120;canvas.height=75;
       const ctx=canvas.getContext('2d',{willReadFrequently:true});
       const found=[];
+      async function waitForPlayer(restore){
+        const until=Date.now()+2000;
+        for(;;){
+          const reason=interruption();
+          if(reason)throw Error(reason);
+          if(!restore)controller.signal.throwIfAborted();
+          if(ready())return;
+          if(Date.now()>=until)throw Error(Number.isFinite(v.duration)&&v.duration>0&&Math.abs(v.duration-duration)>=0.5?
+            'Изменилась длительность видео. Откройте «По кадрам» заново.':'Плеер не вернул длительность или позицию видео.');
+          await new Promise(resolve=>setTimeout(resolve,80));
+        }
+      }
       async function sample(t,restore=false){
-        if(!alive()||(!restore&&controller.signal.aborted))throw Error('Анализ остановлен');
+        if(!restore)report.target=t;
+        await waitForPlayer(restore);
         v.currentTime=t;
         const until=Date.now()+10000;
-        while(v.seeking||v.readyState<2){
-          if(!alive()||(!restore&&controller.signal.aborted))throw Error('Анализ остановлен');
+        for(;;){
+          await waitForPlayer(restore);
+          if(!v.seeking&&v.readyState>=2)break;
           if(Date.now()>until)throw Error('Плеер не загрузил кадр '+fmt(t));
           await new Promise(resolve=>setTimeout(resolve,40));
         }
@@ -2387,7 +2413,7 @@
         report.stage='loading';report.candidates=pending.length;
         if(!checkPairs)names.hidden=false;
         status.textContent='Загрузка распознавания текста…';
-        const timer=setTimeout(()=>controller.abort(),45000);
+        const timer=setTimeout(()=>controller.abort('timeout'),45000);
         let read;
         try{read=await captionReader(controller.signal,report);}finally{clearTimeout(timer);}
         report.stage='reading';
@@ -2443,8 +2469,13 @@
         status.textContent='Глав: '+cleaned.length+(report.merged?' · Убрано дублей: '+report.merged:'')+' · Распознано: '+done+' из '+pending.length+
           (names.hidden?'. Проверьте названия перед сохранением.':'. Для пропусков выделите подпись ниже или впишите название вручную.');
       }catch(e){
-        report.error=controller.signal.aborted?'stopped':String(e.message).slice(0,160);
-        status.textContent=controller.signal.aborted?'Анализ остановлен.':e.name==='SecurityError'?'Браузер запретил чтение кадров. Можно ввести главы вручную.':(namesOnly||found.length>=2)?'Не удалось прочитать названия. Проверьте список или повторите попытку. '+e.message:e.message;
+        const timeout=controller.signal.reason==='timeout';
+        const stopped=controller.signal.aborted&&!timeout&&getId()===key;
+        report.error=timeout?'Загрузка OCR заняла больше 45 секунд.':stopped?'stopped':interruption()||String(e.message).slice(0,160);
+        report.player={position:v.currentTime,duration:v.duration,expectedDuration:duration,readyState:v.readyState,seeking:v.seeking,ad:!!ad()};
+        if(!stopped)try{sessionStorage.setItem('yac:failedOCR:'+key,JSON.stringify(report));}catch{}
+        status.textContent=stopped?'Анализ остановлен.':e.name==='SecurityError'?'Браузер запретил чтение кадров. Можно ввести главы вручную.':
+          report.error+(report.updated?' Уже распознано: '+report.updated+'. Результат остался в списке.':'');
       }finally{
         try{sessionStorage.setItem('yac:lastOCR:'+key,JSON.stringify(report));}catch{}
         controller.abort();
