@@ -5,6 +5,34 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('frame markers require a blue background, a hash and a stable white number', () => {
+  const {counterMask, sameCounter} = require('./youtube-auto-chapters.user.js');
+  function sample(x,blue=true,hash=true) {
+    const data=new Uint8ClampedArray(120*75*4);
+    for(let i=0;i<120*75;i++){
+      const col=i%120, row=Math.floor(i/120);
+      const ink=row>28&&row<68&&((hash&&col>=20&&col<32)||(col>=x&&col<x+9));
+      data.set(ink?[245,245,245,255]:blue?[47,109,196,255]:[33,40,52,255],4*i);
+    }
+    return counterMask(data);
+  }
+  assert.equal(sample(60,false),null);
+  assert.equal(sample(60,true,false),null);
+  assert.equal(sample(140),null);
+  assert.ok(sameCounter(sample(60),sample(61)));
+  assert.ok(!sameCounter(sample(60),sample(75)));
+});
+
+test('edited frame chapters keep names and reject malformed or unordered timestamps', () => {
+  const {frameList} = require('./youtube-auto-chapters.user.js');
+  assert.deepEqual(frameList('0:02 Сундук #1\r\n\n1:00:02 Банк данных',3700), [
+    {time:2,title:'Сундук #1',group:''},{time:3602,title:'Банк данных',group:''}
+  ]);
+  for(const text of ['0:00 A','0:01 A\n0:01 B','0:03 A\n0:02 B','0:00 A\n1:00 B','0:00 A\n0:60 B','0:00 A\n0:30']){
+    assert.throws(()=>frameList(text,60));
+  }
+});
+
 test('one AI line per item, partial import across videos preserves numbers and compound chapters', () => {
   const rows=['Intro','Essence 1','Treasure 7 & Essence 2','Essence 1/3'].map((initial,i)=>({
     video:i<2?'a':'b',time:String(i),initial,original:initial
