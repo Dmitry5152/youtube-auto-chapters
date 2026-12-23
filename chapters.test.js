@@ -1,8 +1,46 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {category, parseLabels, watchJson, translateItems, itemStats, planetOf,
-  guideProfile, groupOf, guideDone, guideCatalog, itemTypes, mergeBookmarkRecord, titleTranslator} = require('./youtube-auto-chapters.user.js');
+  guideProfile, groupOf, guideDone, guideCatalog, itemTypes, mergeBookmarkRecord, titleTranslator,
+  translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
+
+test('AI prompt includes the right keys, user glossary and unmodified input', () => {
+  for (const [kind,key] of [['videos','abcdefghijk'],['chapters','0:00'],['batch','abcdefghijk@0:00']]) {
+    const text=key+' Key 1/3';
+    const prompt=translationRequest(kind,text,{context:'Game',instructions:'Моя версия',profile:guideProfile({types:'Ключ = Key'})});
+    assert.ok(prompt.endsWith('\n'+text));
+    for (const part of ['Game','Моя версия','key → Ключ','строк в ответе: 1',kind==='videos'?'ID видео':'таймкод'])assert.ok(prompt.includes(part));
+  }
+});
+
+test('literal replacement preserves IDs and timestamps and handles special characters', () => {
+  const text='Key+@0:00 Key+ 1 & key+ 2\nOther@0:00 Gem 1';
+  assert.deepEqual(replaceTerm(text,'Key+','$&'),{count:1,value:'Key+@0:00 $& 1 & $& 2\nOther@0:00 Gem 1'});
+  assert.throws(()=>replaceTerm(text,'','Руна'));
+});
+
+test('playlist edits handle reordered rows, unchanged aliases, omissions and resets', () => {
+  const rows=['a','b','c','d'].map(video=>({key:video+'@0:00',video,time:'0:00',original:'Gem',initial:'Камень'}));
+  const edits=batchChanges(rows,'b@0:00 Gem\na@0:00 Алмаз\nc@0:00 Камень');
+  assert.equal(edits.size,2);
+  assert.equal(edits.get('a').get('0:00'),'Алмаз');
+  assert.deepEqual(applyNames({names:{'0:00':'Камень','1:00':'Ключ'}},edits.get('b')).names,{'1:00':'Ключ'});
+  assert.throws(()=>batchChanges(rows,'a@0:00 X\nx@0:00 Y'));
+  assert.throws(()=>batchChanges(rows,'a@0:00 X\na@0:00 Y'));
+});
+
+test('batch validates versions and rolls back a partially written update', () => {
+  const db=new Map([['a','old']]);
+  const storage={getItem:k=>db.get(k)??null,removeItem:k=>db.delete(k),
+    setItem(k,v){if(k==='c')throw Error('quota');db.set(k,v);}};
+  const batch=['a','b','c'].map(key=>({key,before:storage.getItem(key),after:'new'}));
+  assert.throws(()=>writeBatch(storage,batch),/quota/);
+  assert.deepEqual([...db],[['a','old']]);
+  db.set('b','other tab');
+  assert.throws(()=>writeBatch(storage,batch),/вкладке/);
+  assert.equal(db.get('b'),'other tab');
+});
 
 test('one marked chapter can contain three collectibles', () => {
   const title = 'Databank 2, Treasure 2 & Essence 1';
