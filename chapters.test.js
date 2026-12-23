@@ -5,6 +5,20 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('one-second duplicate from region OCR keeps the original start and next boundary', () => {
+  const {mergeFrameDuplicates,withIntro}=require('./youtube-auto-chapters.user.js');
+  const caption='Force Tear (Fractured Dexterity)';
+  const frames=[10,34,58,86,87,151,175,208].map(time=>({
+    time,title:[86,87].includes(time)?caption:'Предмет '+time
+  }));
+  const clean=mergeFrameDuplicates(frames);
+  assert.deepEqual(withIntro(clean).map(c=>c.time),[0,10,34,58,86,151,175,208]);
+  assert.deepEqual(mergeFrameDuplicates(clean),clean);
+  assert.deepEqual(mergeFrameDuplicates(frames,t=>t===87),frames);
+  assert.equal(mergeFrameDuplicates([...frames,{time:209,title:'Другое'}]).at(-1).time,209);
+  assert.equal(mergeFrameDuplicates([...frames,{time:218,title:caption}]).at(-1).time,218);
+});
+
 test('intro uses previous playback coverage and does not renumber collectibles', () => {
   const {withIntro,frameList,isWatched}=require('./youtube-auto-chapters.user.js');
   const saved=frameList('0:10 Банк данных №1\n0:35 Сундук №1',220);

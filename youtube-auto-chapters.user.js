@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.5
+// @version      1.14.6
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -433,6 +433,18 @@
     if(list.length<2||list.some((c,i)=>i&&c.time<=list[i-1].time))throw Error('Нужны минимум две главы по возрастанию времени.');
     return list;
   }
+  // A changing overlay can be detected twice, one second apart. Only collapse
+  // matching captions, never a short chapter based on duration alone.
+  function mergeFrameDuplicates(list,protectedAt=()=>false){
+    const result=[];
+    for(const c of list){
+      const prev=result.at(-1);
+      if(prev&&c.time-prev.time===1&&normal(prev.title)===normal(c.title)&&
+        !protectedAt(c.time,prev.time))continue;
+      result.push(c);
+    }
+    return result.length>=2?result:list;
+  }
   function captionName(result,profile,selected=false){
     const rules=new Map([...parseRules(jediItems),...profile.types]);
     const lines=result.text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
@@ -524,7 +536,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -1848,7 +1860,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.5]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.6]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2050,7 +2062,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,version:'1.14.5',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,version:'1.14.6',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2208,10 +2220,14 @@
   }
   const frameKey=key=>'yac:frames:v1:'+key;
   let scanning=null,frameButton=null;
+  function cleanFrames(list){
+    return mergeFrameDuplicates(list,(t,prev)=>marks[t]||notes[t]||
+      chapterLabels.names?.[timeKey(t)]||chapterLabels.names?.[timeKey(prev)]);
+  }
   function savedFrames(key,duration){
     try{
       const text=localStorage.getItem(frameKey(key));
-      return text?frameList(text,duration):[];
+      return text?cleanFrames(frameList(text,duration)):[];
     }catch{return [];}
   }
   function frameDialog(){
@@ -2410,13 +2426,21 @@
           area.value=list.map(item=>fmt(item.time)+' '+item.title).join('\n');
           refreshNumbers(list,profile);
         }
-        report.stage='complete';report.unresolved=list.filter(unnamedFrame).map(c=>c.time);
+        const cleaned=cleanFrames(list);
+        report.merged=list.length-cleaned.length;
+        if(report.merged){
+          const keep=new Set(cleaned);
+          for(let i=list.length-1;i>=0;i--)if(!keep.has(list[i]))strip.children[i]?.remove();
+          area.value=cleaned.map(c=>fmt(c.time)+' '+c.title).join('\n');
+          refreshNumbers(cleaned,profile);
+        }
+        report.stage='complete';report.unresolved=cleaned.filter(unnamedFrame).map(c=>c.time);
         names.hidden=!report.unresolved.length;
         if(checkPairs){
           status.textContent='Проверено глав: '+pending.length+' · Дополнено: '+done+'. Проверьте список перед сохранением.';
           return;
         }
-        status.textContent='Глав: '+list.length+' · Распознано: '+done+' из '+pending.length+
+        status.textContent='Глав: '+cleaned.length+(report.merged?' · Убрано дублей: '+report.merged:'')+' · Распознано: '+done+' из '+pending.length+
           (names.hidden?'. Проверьте названия перед сохранением.':'. Для пропусков выделите подпись ниже или впишите название вручную.');
       }catch(e){
         report.error=controller.signal.aborted?'stopped':String(e.message).slice(0,160);
