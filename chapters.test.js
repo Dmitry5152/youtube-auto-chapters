@@ -15,6 +15,20 @@ test('caption OCR uses the item number and respects playlist terminology', () =>
   assert.deepEqual(itemTypes(read('Chest #1'),jedi),['Сундук']);
 });
 
+test('one frame can name two collectibles with a shared completion mark', () => {
+  const {captionName} = require('./youtube-auto-chapters.user.js');
+  const read = text=>captionName({text,confidence:85},jedi);
+  const title=read('Treasure #2 (Jedha Scroll) & Databank #3 (Map of the area)');
+  assert.equal(title,'Сокровище №2 и Банк данных №3');
+  assert.equal(read('Treasure #2 &\nDatabank #3'),title);
+  assert.equal(read('Chest #1, Chest #1 & Chest #2'),'Сундук №1 и Сундук №2');
+  const stats=itemStats([{title,done:true},{title:read('Treasure #3 - (Jedha Scroll)'),done:false}],jedi);
+  assert.deepEqual([...stats.values()],[
+    {label:'Сокровище',total:2,done:1},
+    {label:'Банк данных',total:1,done:1}
+  ]);
+});
+
 test('unrelated screen text requires an explicit selection', () => {
   const {captionName} = require('./youtube-auto-chapters.user.js');
   const region={text:'Hidden passage',confidence:87};

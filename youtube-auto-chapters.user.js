@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.0
+// @version      1.14.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -429,15 +429,25 @@
   function captionName(result,profile,selected=false){
     const rules=new Map([...parseRules(jediItems),...profile.types]);
     const lines=result.text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
-    let alternative='';
+    const items=new Set();
+    let alternative='',previous='';
     for(const line of lines){
-      const m=line.match(/([\p{L}][\p{L}'’ -]{1,48}?)\s*([#№]|No\.?)?\s*(\d{1,3})(?!\d)/iu);
-      if(!m)continue;
-      const name=m[1].trim(),key=normal(name);
-      const label=rules.get(key);
-      if(label)return label+' №'+m[3];
-      if(!alternative&&m[2]&&result.confidence>=55&&name.length>=3)alternative=name+' №'+m[3];
+      // Parentheses describe the collectible. The next one may follow on the same line.
+      const clean=line.replace(/\([^)]*\)/g,' ').replace(/\s+/g,' ');
+      for(const m of clean.matchAll(/([\p{L}][\p{L}'’ -]{1,48}?)\s*([#№]|No\.?)?\s*(\d{1,3})(?!\d)/giu)){
+        const name=m[1].trim().replace(/^(?:and|и)\s+/iu,'');
+        const label=rules.get(normal(name));
+        if(label){
+          previous=label;
+          items.add(label+' №'+m[3]);
+        }else if(previous&&/^(?:and|и)$/iu.test(name)&&m[2]){
+          items.add(previous+' №'+m[3]);
+        }else if(!alternative&&m[2]&&result.confidence>=55&&name.length>=3){
+          alternative=name+' №'+m[3];
+        }
+      }
     }
+    if(items.size)return [...items].join(' и ');
     if(alternative)return alternative;
     if(selected&&result.confidence>=60&&lines[0]?.length<=70&&/\p{L}{3}/u.test(lines[0])){
       return rules.get(normal(lines[0]))||lines[0];
@@ -1852,7 +1862,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2049,7 +2059,7 @@
   function copyDiagnostic(){
     syncBarGeometry();
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
-    const data=JSON.stringify({version:'1.14.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({version:'1.14.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2287,13 +2297,16 @@
       source.getContext('2d').drawImage(v,0,0,source.width,source.height);
       paint.drawImage(source,0,0);picker.hidden=false;
     }
+    const pairs=button('Проверить пары','Искать дополнительные предметы в сохранённых подписях',()=>run(true,null,true));
+    pairs.hidden=!saved.length;
+    footer.insertBefore(pairs,cancel);
     footer.insertBefore(names,cancel);
     dialog.oncancel=e=>{if(scanning){e.preventDefault();scanning.controller.abort();}};
     dialog.onclose=()=>dialog.remove();
     for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
     (document.fullscreenElement||document.body).append(dialog);dialog.showModal();
 
-    async function run(namesOnly=false,box=null){
+    async function run(namesOnly=false,box=null,checkPairs=false){
       if(scanning)return;
       if(!alive()||v.seeking||player.classList.contains('ytp-live')||playerResponse()?.videoDetails?.isLive){
         status.textContent='Дождитесь загрузки обычного видео без рекламы.';return;
@@ -2317,17 +2330,28 @@
         ctx.drawImage(v,0,0,v.videoWidth/8,v.videoHeight*150/1080,0,0,120,75);
         return counterMask(ctx.getImageData(0,0,120,75).data);
       }
+      function refreshNumbers(list,profile){
+        let number=1;
+        for(const [i,c] of list.entries()){
+          const label=strip.children[i]?.firstChild;
+          if(!label)break;
+          const count=Math.max(1,itemTypes(c.title,profile).length);
+          const range=count===1?String(number):number+'–'+(number+count-1);
+          label.textContent=fmt(c.time)+' · № '+range+(unnamedFrame(c)?'':' · '+c.title);
+          number+=count;
+        }
+      }
       function preview(){
         const row=make('div'),pic=make('canvas');pic.width=840;pic.height=104;
         const g=pic.getContext('2d');
-        g.drawImage(v,0,0,v.videoWidth/8,v.videoHeight*150/1080,0,0,120,75);
+        g.drawImage(v,0,0,v.videoWidth*.20,v.videoHeight*150/1080,0,0,120,47);
         g.drawImage(v,0,v.videoHeight*.84,v.videoWidth*.65,v.videoHeight*.16,125,0,715,104);
         row.append(make('strong'),pic);strip.append(row);return row.firstChild;
       }
       flushPosition();stopQueue();loopTime=null;lastSample=null;scanning=task;
       v.pause();start.disabled=apply.disabled=reset.disabled=area.disabled=true;
       cancel.textContent='Остановить';if(!namesOnly)strip.replaceChildren();
-      names.disabled=true;picker.hidden=true;
+      pairs.disabled=names.disabled=true;picker.hidden=true;
       try{
         if(!namesOnly){
           let last=null;
@@ -2339,7 +2363,7 @@
             let time=t;
             const label=preview();
             if(t>=2&&sameCounter(mask,await sample(t-1)))time--;
-            label.textContent=fmt(time)+' · № '+(found.length+1);
+            label.textContent=fmt(time)+' · Глава '+(found.length+1);
             found.push(fmt(time)+' Предмет '+(found.length+1));last=mask;
           }
           if(found.length<2){
@@ -2348,9 +2372,11 @@
           area.value=found.join('\n');
         }
         const list=frameList(area.value,duration);
-        const pending=list.filter(unnamedFrame),profile=currentProfile();
+        const profile=currentProfile(),known=new Set([...parseRules(jediItems).values(),...profile.types.values()]);
+        const pending=checkPairs?list.filter(c=>known.has(c.title.split(' №')[0])&&/^[^№]+ №\d+$/.test(c.title)):list.filter(unnamedFrame);
+        if(checkPairs&&!pending.length){status.textContent='Нет одиночных названий с номером для проверки.';return;}
         if(!pending.length){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
-        names.hidden=false;
+        if(!checkPairs)names.hidden=false;
         status.textContent='Загрузка распознавания текста…';
         const timer=setTimeout(()=>controller.abort(),45000);
         let read;
@@ -2365,8 +2391,15 @@
           if(box){
             name=captionName(await read(captionCrop(v,box),'6'),profile,true);
           }else{
-            name=captionName(await read(captionCrop(v,[0,.84,.52,.16],true),'6'),profile);
+            name=captionName(await read(captionCrop(v,[0,.84,.85,.16],true),'6'),profile);
+            if(!name||!known.has(name.split(' №')[0])){
+              name=captionName(await read(captionCrop(v,[0,.84,.52,.16],true),'6'),profile)||name;
+            }
             if(!name)name=captionName(await read(captionCrop(v,[0,0,1,1]),'11'),profile);
+          }
+          if(checkPairs){
+            const parts=name.split(' и ');
+            if(parts.length<2||!parts.includes(c.title))continue;
           }
           if(!name){
             if(picker.hidden&&alive())offerRegion();
@@ -2374,8 +2407,11 @@
           }
           c.title=name;done++;
           area.value=list.map(item=>fmt(item.time)+' '+item.title).join('\n');
-          const label=strip.children[list.indexOf(c)]?.firstChild;
-          if(label)label.textContent=fmt(c.time)+' · '+name;
+          refreshNumbers(list,profile);
+        }
+        if(checkPairs){
+          status.textContent='Проверено глав: '+pending.length+' · Дополнено: '+done+'. Проверьте список перед сохранением.';
+          return;
         }
         names.hidden=done===pending.length;
         status.textContent='Глав: '+list.length+' · Распознано: '+done+' из '+pending.length+
@@ -2385,7 +2421,7 @@
       }finally{
         controller.abort();
         try{if(alive()&&v.currentTime!==origin)await sample(origin,true);}catch{status.textContent+=' Не удалось восстановить позицию.';}
-        scanning=null;lastSample=null;names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;
+        scanning=null;lastSample=null;pairs.disabled=names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;
         cancel.textContent='Закрыть';
         if(!picker.hidden)surface.scrollIntoView({block:'center'});
         if(alive()&&resume)v.play().catch(()=>{});
