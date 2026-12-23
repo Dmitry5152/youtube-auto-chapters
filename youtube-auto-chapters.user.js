@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.14.2
+// @version      1.14.3
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
 // @downloadURL  https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
+// @require      https://cdn.jsdelivr.net/npm/tesseract.js-core@6.1.2/tesseract-core-lstm.js#sha256=48a3ee8e00924cb8c7f0cc0d099b1318fea120af56b3ee8fb3a70dd2311806c2
 // @grant        none
 // @run-at       document-start
 // ==/UserScript==
@@ -458,73 +459,49 @@
   function captionCandidates(list,known,checkPairs){
     return list.filter(c=>unnamedFrame(c)||(checkPairs&&known.has(c.title.split(' №')[0])&&/^[^№]+ №\d+$/.test(c.title)));
   }
-  // Runs in a dedicated worker with the integrity-checked Tesseract.js core.
-  function captionWorker(){
-    let core,api;
-    self.onmessage=async({data})=>{
-      try{
-        if(data.models){
-          core=await TesseractCore({TesseractProgress:()=>{}});
-          for(const [lang,bytes] of Object.entries(data.models))core.FS.writeFile(lang+'.traineddata',bytes);
-          api=new core.TessBaseAPI();
-          core.FS.writeFile('/yac-config','user_defined_dpi 150\n');
-          if(api.Init(null,'eng+rus',1,'/yac-config')!==0)throw Error('OCR init');
-          self.postMessage({ready:true});
-          return;
-        }
-        core.FS.writeFile('/input',new Uint8Array(data.png));
-        if(api.SetImageFile(1,0)===1)throw Error('OCR image');
-        api.SetVariable('tessedit_pageseg_mode',data.mode);
-        api.Recognize(null);
-        self.postMessage({text:api.GetUTF8Text(),confidence:api.MeanTextConf()});
-        api.Clear();
-      }catch(e){self.postMessage({error:String(e)});}
-    };
-  }
-  let captionPolicy,captionURL;
-  async function captionReader(signal){
+  // The userscript manager supplies the small JS loader. YouTube can disallow
+  // blob workers, so run one recognition at a time and yield between frames.
+  async function captionReader(signal,report){
+    report.engine='tesseract-wasm';
+    report.step='loader';
+    if(typeof TesseractCore!=='function')throw Error('Не загружен модуль Tesseract. Переустановите скрипт через менеджер расширений.');
     async function asset(path,hash,model=false){
       const res=await fetch('https://cdn.jsdelivr.net/npm/'+path,{signal,integrity:'sha256-'+hash,credentials:'omit',referrerPolicy:'no-referrer'});
       if(!res.ok)throw Error('OCR '+res.status);
-      if(!model)return res.blob();
-      return new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+      const data=model?new Response(res.body.pipeThrough(new DecompressionStream('gzip'))):res;
+      return new Uint8Array(await data.arrayBuffer());
     }
-    const [core,eng,rus]=await Promise.all([
-      asset('tesseract.js-core@6.1.2/tesseract-core-lstm.wasm.js','d1o1328q4QDgJglEPmvVyvzQeYPdYXVFTKSkMqdzBoc='),
+    report.step='assets';
+    const [wasmBinary,eng,rus]=await Promise.all([
+      asset('tesseract.js-core@6.1.2/tesseract-core-lstm.wasm','Ig4uh1Ue3MuFUZeWoXBGn4qyqAVSFnieO4sa2hi3vCs='),
       asset('@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz','RbTLNGckrBd08cNvQvGCuIe82yjr5j5v/5CsQfP8/5E=',true),
       asset('@tesseract.js-data/rus@1.0.0/4.0.0_best_int/rus.traineddata.gz','9R9e3JkiSf+bcKInsi8kLfpHsrG7x64Op0kIZAwQH2o=',true)
     ]);
     signal.throwIfAborted();
-    const blob=new Blob([core,'\n;(',captionWorker.toString(),')();'],{type:'text/javascript'});
-    captionURL=URL.createObjectURL(blob);
-    let worker;
-    try{
-      if(window.trustedTypes)captionPolicy??=trustedTypes.createPolicy('yac-caption-worker',{createScriptURL:url=>{
-        if(!captionURL||url!==captionURL)throw Error('OCR URL');
-        return url;
-      }});
-      worker=new Worker(captionPolicy?captionPolicy.createScriptURL(captionURL):captionURL);
-    }finally{URL.revokeObjectURL(captionURL);captionURL=null;}
-    signal.addEventListener('abort',()=>worker.terminate(),{once:true});
-    function ask(data){
-      return new Promise((resolve,reject)=>{
-        signal.throwIfAborted();
-        const timer=setTimeout(()=>finish({error:'OCR timeout'}),20000);
-        const abort=()=>finish({error:'Stopped'});
-        function finish(value){
-          clearTimeout(timer);signal.removeEventListener('abort',abort);
-          if(value.error)reject(Error(value.error));else resolve(value);
-        }
-        signal.addEventListener('abort',abort,{once:true});
-        worker.onerror=e=>finish({error:e.message||'OCR worker'});
-        worker.onmessage=e=>finish(e.data);
-        worker.postMessage(data);
-      });
-    }
-    await ask({models:{eng,rus}});
+    report.step='wasm';
+    const core=await TesseractCore({wasmBinary,TesseractProgress:()=>{}});
+    signal.throwIfAborted();
+    report.step='languages';
+    core.FS.writeFile('eng.traineddata',eng);
+    core.FS.writeFile('rus.traineddata',rus);
+    core.FS.writeFile('/yac-config','user_defined_dpi 150\n');
+    const api=new core.TessBaseAPI();
+    signal.addEventListener('abort',()=>{api.End();core.destroy(api);},{once:true});
+    if(api.Init(null,'eng+rus',1,'/yac-config')!==0)throw Error('Не удалось открыть языковые модели OCR.');
+    report.step='ready';
     return async(canvas,mode)=>{
+      signal.throwIfAborted();
       const png=await new Promise(r=>canvas.toBlob(r));
-      return ask({png:await png.arrayBuffer(),mode});
+      if(!png)throw Error('Не удалось получить кадр.');
+      const bytes=new Uint8Array(await png.arrayBuffer());
+      signal.throwIfAborted();
+      core.FS.writeFile('/input',bytes);
+      try{
+        if(api.SetImageFile(1,0)===1)throw Error('Не удалось прочитать кадр.');
+        api.SetVariable('tessedit_pageseg_mode',mode);
+        api.Recognize(null);
+        return {text:api.GetUTF8Text(),confidence:api.MeanTextConf()};
+      }finally{api.Clear();}
     };
   }
   function captionCrop(source,box,contrast=false){
@@ -1865,7 +1842,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.14.2]',message,details);
+    console.info('[YouTube Auto Chapters 1.14.3]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2064,7 +2041,7 @@
     let snapshot;try{snapshot=geometrySnapshot();}catch(e){snapshot={error:String(e)};}
     let captionScan=null;
     try{captionScan=JSON.parse(sessionStorage.getItem('yac:lastOCR:'+id));}catch{}
-    const data=JSON.stringify({captionScan,version:'1.14.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({captionScan,version:'1.14.3',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2387,7 +2364,7 @@
         status.textContent='Загрузка распознавания текста…';
         const timer=setTimeout(()=>controller.abort(),45000);
         let read;
-        try{read=await captionReader(controller.signal);}finally{clearTimeout(timer);}
+        try{read=await captionReader(controller.signal,report);}finally{clearTimeout(timer);}
         report.stage='reading';
         let done=0;
         for(const [index,c] of pending.entries()){
