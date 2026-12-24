@@ -5,6 +5,45 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('AI completion marker is separate from the title, supports partial replies and validates all keys', () => {
+  const rows=[{key:'0:10',original:'Chest 1'},{key:'1:35',original:'Treasure 2 & Chest 3'}];
+  const done=new Set();
+  const edits=parseLabels('00:10 Сундук 1 [ГОТОВО]\n1:35 [готово]',rows,done);
+  assert.deepEqual([...edits],[['0:10','Сундук 1']]);
+  assert.deepEqual([...done],['0:10','1:35']);
+  assert.throws(()=>parseLabels('0:10 [ГОТОВО]\n00:10 Chest',rows,new Set()));
+  assert.throws(()=>parseLabels('1:36 [ГОТОВО]',rows,new Set()));
+  assert.throws(()=>parseLabels('T1 Сундук [ГОТОВО]',[{key:'T1',original:'Chest'}]));
+  assert.throws(()=>parseLabels('0:10 Сундук [ГОТОВО] 1',rows,new Set()));
+});
+
+test('AI batch completion is idempotent and preserves notes, coverage and unmentioned chapters', () => {
+  const {completionWrites}=require('./youtube-auto-chapters.user.js');
+  const rows=['a','b'].map(video=>({video,seconds:10,time:'0:10',key:video+'@0:10',original:'Chest 1',initial:'Chest 1'}));
+  const done=new Set();
+  const edits=batchChanges(rows,'a@0:10 [ГОТОВО]\nb@0:10 Chest 1 [ГОТОВО]',done);
+  assert.equal(edits.size,0);
+  const data=new Map([['p:a',JSON.stringify({marks:{10:'later',20:'done'},notes:{10:'note'},coverage:[[1,3]],rewatchCoverage:{10:[[2,3]]}})]]);
+  const storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  const plan=completionWrites(storage,'p:',rows,done);
+  assert.equal(plan.later,1);
+  assert.equal(plan.preview.length,2);
+  writeBatch(storage,plan.changes);
+  const record=JSON.parse(data.get('p:a'));
+  assert.deepEqual(record.marks,{10:'done',20:'done'});
+  assert.equal(record.notes[10],'note');
+  assert.deepEqual(record.coverage,[[1,3]]);
+  assert.deepEqual(record.rewatchCoverage,{});
+  assert.equal(completionWrites(storage,'p:',rows,done).changes.length,0);
+});
+
+test('photo prompts require evidence for every item and support non-translation tasks',()=>{
+  const prompt=translationRequest('chapters','1:35 Treasure 2 & Chest 3',{task:'progress'});
+  for(const word of ['[ГОТОВО]','ВСЕ','без перевода','скриншотам'])assert.ok(prompt.includes(word));
+  assert.match(translationRequest('terms','T1 Chest',{task:'custom',instructions:'Исправь опечатки'}),/Исправь опечатки/);
+  assert.ok(!translationRequest('videos','abc Video',{task:'short'}).includes('[ГОТОВО]'));
+});
+
 test('one-second duplicate from region OCR keeps the original start and next boundary', () => {
   const {mergeFrameDuplicates,withIntro}=require('./youtube-auto-chapters.user.js');
   const caption='Force Tear (Fractured Dexterity)';
