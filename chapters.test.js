@@ -5,6 +5,21 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('section editor keeps chapter times and scopes identical headings by their first timestamp',()=>{
+  const {parse,sectionItems}=require('./youtube-auto-chapters.user.js');
+  const chapters=parse('00:00 - Начало\nКОМНАТА ДВОЙСТВЕННОСТИ\n00:19 - 1 (Банк данных 1/1)\n01:26 - 2 (Сокровище 1/1)\nПАЛАТА РАЗУМА\n04:01 - Банк данных\nОПУСТОШЁННОЕ ПОСЕЛЕНИЕ\n39:36 - 1 (Сокровище 1/1)\nПАЛАТА РАЗУМА\n43:15 - Сундук');
+  const keys=new WeakMap(),items=sectionItems(chapters,keys);
+  assert.deepEqual(chapters.map(c=>keys.get(c)),[undefined,'0:19','0:19','4:01','39:36','43:15']);
+  const text=items.map(i=>i.key+' '+i.original).join('\n');
+  const prompt=translationRequest('sections',text);
+  assert.ok(prompt.endsWith(text)&&prompt.includes('таймкод первой главы раздела'));
+  assert.ok(!prompt.includes('[ГОТОВО]')&&!prompt.includes('Сундук'));
+  const edits=parseLabels('04:01 Зал разума\n39:36 Поселение',items);
+  assert.deepEqual([...edits],[['4:01','Зал разума'],['39:36','Поселение']]);
+  assert.throws(()=>parseLabels('1:26 Ошибка',items));
+  assert.deepEqual(sectionItems(parse('00:00 Start\n1:00 End')),[]);
+});
+
 test('AI completion marker is separate from the title, supports partial replies and validates all keys', () => {
   const rows=[{key:'0:10',original:'Chest 1'},{key:'1:35',original:'Treasure 2 & Chest 3'}];
   const done=new Set();
