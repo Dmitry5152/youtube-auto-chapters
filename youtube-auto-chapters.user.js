@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.16.0
+// @version      1.16.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -648,6 +648,9 @@
     /* Always draw boundaries above colored status overlays, including at rest. */
     #yac-markers{isolation:isolate}
     #yac-markers i{position:absolute;display:block;top:0;bottom:0;width:2px;background:#121212;box-shadow:1px 0 0 rgba(255,255,255,.32);transform:translateX(-1px);z-index:2;opacity:1;pointer-events:none}
+    #yac-markers i.yac-section-start{top:-4px;bottom:-3px;background:#fff;box-shadow:0 0 0 1px #111,0 1px 3px #0009;border-radius:2px;z-index:3}
+    #yac-markers i.yac-section-start::before{content:"";position:absolute;left:50%;top:0;width:8px;height:8px;box-sizing:border-box;transform:translate(-50%,-55%) rotate(45deg);border:1px solid #111;border-radius:2px;background:#fff;box-shadow:0 0 2px #0009}
+    #yac-hover .yac-hover-section:not(:empty){display:block;font-weight:700;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid #ffffff45}
     #yac-hover{position:absolute;bottom:48px;left:0;box-sizing:border-box;max-width:min(480px,80vw);padding:6px 10px;background:#171717;color:#fff;border-radius:6px;white-space:normal;overflow-wrap:anywhere;font:13px/1.35 Arial,sans-serif;pointer-events:none;z-index:100;display:none;box-shadow:0 2px 6px #0006}
     #yac-hover .yac-hover-time{font-weight:700;white-space:nowrap;margin-right:6px}
     /* Hide only the native seek-preview text while our replacement is visible.
@@ -1915,7 +1918,7 @@
         el.style.width=(100*Math.max(0,c?c.right-c.left:(end-time)/markerDuration))+'%';
       }
       // A real native gap is already a separator. Draw our own only if absent.
-      if(el.tagName==='I'){
+      if(el.tagName==='I'&&!el.classList.contains('yac-section-start')){
         const i=chapterLayout?.findIndex(c=>c.start===time)??-1;
         const gap=i>0?chapterLayout[i].left-chapterLayout[i-1].right:0;
         el.style.visibility=i>0&&gap*(markers.getBoundingClientRect().width)>=1?'hidden':'visible';
@@ -2008,7 +2011,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.16.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.16.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2211,7 +2214,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.16.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.16.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2300,17 +2303,26 @@
     return chapterControl.isConnected;
   }
   function attachBar(next,duration){detachBar();bar=next;markerDuration=duration;markers=document.createElement('div');markers.id='yac-markers';tip=document.createElement('div');tip.id='yac-hover';bar.append(markers,tip);
-    for(const c of chapters){if(c.time<=0||c.time>=duration)continue;const mark=document.createElement('i');mark.dataset.time=String(c.time);mark.style.left=(100*c.time/duration)+'%';markers.append(mark);}
+    for(const [i,c] of chapters.entries()){
+      const section=c.group&&c.group!==chapters[i-1]?.group;
+      if((c.time<=0&&!section)||c.time>=duration)continue;
+      const mark=document.createElement('i');
+      if(section)mark.className='yac-section-start';
+      mark.dataset.time=String(c.time);
+      mark.style.left=(100*c.time/duration)+'%';
+      markers.append(mark);
+    }
     paintProgressMarks();syncBarGeometry();
     if(typeof ResizeObserver==='function'){barResizeObserver=new ResizeObserver(syncBarGeometry);barResizeObserver.observe(bar);const track=progressTrack();if(track&&track!==bar)barResizeObserver.observe(track);}
     const stamp=document.createElement('span');stamp.className='yac-hover-time';
-    const title=document.createElement('span');tip.append(stamp,title);
+    const section=document.createElement('span');section.className='yac-hover-section';
+    const title=document.createElement('span');tip.append(section,stamp,title);
     mouseMove=e=>{
       if(ad()||!bar?.isConnected||!tip?.isConnected){hideHover();return;}
       syncBarGeometry();const r=progressTrack()?.getBoundingClientRect();if(!r?.width){hideHover();return;}
       const x=Math.max(0,Math.min(r.width,e.clientX-r.left)),t=fractionTime(x/r.width,duration,chapterLayout);
       const i=indexAt(t);if(i<0){hideHover();return;}
-      const c=chapters[i];stamp.textContent=fmt(t);title.textContent='— '+chapterName(c);
+      const c=chapters[i];section.textContent=sectionName(c);stamp.textContent=fmt(t);title.textContent='— '+chapterName(c);
       tip.style.display='block';tip.style.maxWidth=Math.min(480,r.width)+'px';
       const outer=bar.getBoundingClientRect();const sx=(bar.offsetWidth||outer.width)/outer.width;tip.style.left=Math.max(0,Math.min((r.left-outer.left+x)*sx-tip.offsetWidth/2,(bar.offsetWidth||outer.width)-tip.offsetWidth))+'px';
       player?.classList.add('yac-hover-active');
