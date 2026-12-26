@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.15.1
+// @version      1.15.2
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -655,8 +655,9 @@
     #yac-list .yac-group{font-weight:bold;opacity:.72;padding:8px 9px 3px}
     #yac-search{box-sizing:border-box;width:100%;padding:7px 9px;margin:8px 0 0;border:1px solid #8886;border-radius:6px;background:transparent;color:inherit;font:inherit}
     #yac-panel [hidden],#yac-sidebar [hidden],#yac-chapter-control[hidden]{display:none!important}
-    #yac-chapter-control{display:inline-flex;align-items:center;gap:6px;vertical-align:top;box-sizing:border-box;height:100%;max-width:clamp(75px,24vw,260px);padding:0 6px;border:0;background:transparent;color:#fff;font:inherit;cursor:pointer;line-height:normal;flex-shrink:1;min-width:0}
-    #yac-chapter-control:hover{background:#ffffff18}
+    #yac-chapter-control{display:inline-flex;align-items:center;align-self:center;gap:4px;vertical-align:middle;box-sizing:border-box;height:100%;max-height:36px;max-width:clamp(75px,24vw,260px);margin-inline:4px;padding:0 9px 0 13px;border:0;border-radius:999px;background:rgba(0,0,0,.68);color:#fff;font:inherit;text-shadow:0 1px 2px #000;cursor:pointer;line-height:normal;flex-shrink:1;min-width:0}
+    #yac-chapter-control:hover,#yac-chapter-control[aria-expanded=true]{background:rgba(0,0,0,.82)}
+    #yac-chapter-control:focus-visible{outline:2px solid white;outline-offset:1px}
     #yac-chapter-control span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
     #yac-chapter-control svg{width:16px;height:16px;flex-shrink:0;fill:currentColor}
     #yac-sidebar{box-sizing:border-box;display:flex;flex-direction:column;height:min(78vh,780px);max-height:min(78vh,780px);min-height:180px;border:1px solid var(--yt-spec-10-percent-layer,#8884);border-radius:12px;background:var(--yt-spec-base-background,#fff);color:var(--yt-spec-text-primary,#111);font:14px Roboto,Arial,sans-serif;overflow:hidden;margin-bottom:12px}
@@ -1960,7 +1961,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.15.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.15.2]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2163,7 +2164,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.15.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.15.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
