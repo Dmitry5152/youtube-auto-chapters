@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.16.1
+// @version      1.17.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -392,6 +392,51 @@
     const pattern=new RegExp(from.trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu');
     return transformTitles(text,title=>title.replace(pattern,()=>to.trim()));
   }
+  function locationKey(title){
+    return normal(title).replace(/ё/g,'е')
+      .replace(/\s*\((?:все коллекционные предметы|all collectibles|100% collectibles)\)\s*$/u,'')
+      .replace(/^.*?\s+[-–—]\s+(?=[^:]+:)/u,'')
+      .replace(/\s+100%\s+collectibles\s+guide\b.*$/u,'')
+      .replace(/[^\p{L}\d]+/gu,' ').trim();
+  }
+  function sameLocation(source,target){
+    const key=locationKey(target.name);
+    if(!key)return null;
+    const matches=source.filter(v=>locationKey(v.name)===key);
+    return matches.length===1&&matches[0].key!==target.key?matches[0]:null;
+  }
+  function transferComplete(v){
+    return v.manual||v.list.length>=2&&v.list.every(c=>v.record.marks?.[c.time]==='done');
+  }
+  // Numbers describe each author's route. Only a specific name can identify an item.
+  function namedFinds(title){
+    const keys=[];
+    const text=title.replace(/^\d+[.)]?\s+\((.+)\)$/u,'$1');
+    for(let part of text.split(/\s+(?:и|and|&|\+)\s+|[,;]\s*/iu)){
+      part=part.replace(/\s+[-–—]\s+["«“]([^"»”]+)["»”]$/u,' ($1)');
+      const match=part.trim().match(/^(?:\d+[.)]?\s+)?([\p{L}][\p{L} '\-]*?)\s*(?:[#№]?\s*\d+(?:\/\d+)?)?\s*[-–—]?\s*\(([^()]+)\)$/u);
+      if(!match||!/\p{L}{3}/u.test(match[2])||/^(?:предмет|item)$/iu.test(match[1]))return [];
+      keys.push(normal(translateItems(match[1])+' '+match[2]).replace(/ё/g,'е'));
+    }
+    return keys;
+  }
+  function transferMatches(source,target){
+    function index(v){
+      const byName=new Map();
+      for(const row of v.list){
+        for(const name of namedFinds(row.name))byName.set(name,byName.has(name)?null:row);
+      }
+      return byName;
+    }
+    const a=index(source),b=index(target),result=new Map();
+    for(const row of target.list){
+      const names=namedFinds(row.name);
+      if(names.length&&names.every(n=>b.get(n)===row&&a.get(n)&&source.record.marks?.[a.get(n).time]==='done')){
+        result.set(row.time,[...new Set(names.map(n=>a.get(n)))]);
+      }
+    }
+    return result;
+  }
   function completionWrites(storage,prefix,items,done){
     const groups=new Map(),changes=[],preview=[];
     let later=0;
@@ -615,7 +660,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -818,6 +863,21 @@
     #yac-guide header h2{margin-right:auto}
     #yac-guide .yac-complete summary small{color:var(--yac-green)}
     #yac-guide summary small{font-weight:600;font-variant-numeric:tabular-nums}
+    #yac-transfer{width:min(720px,94vw);max-height:88vh;overflow:auto;box-sizing:border-box;padding:20px 20px 0;background:var(--yac-paper);color:var(--yac-ink);border:1px solid var(--yac-line);border-radius:16px;font:14px/1.5 Roboto,Arial,sans-serif}
+    #yac-transfer::backdrop{background:#07122596}
+    #yac-transfer h2{font-size:21px;margin:0}
+    #yac-transfer h3,#yac-transfer p{margin:8px 0}
+    #yac-transfer :is(select,button){padding:9px;border-radius:9px;border:1px solid var(--yac-line);font:inherit;background:var(--yac-soft);color:inherit;cursor:pointer;margin:3px 4px 3px 0}
+    #yac-transfer select{width:100%;box-sizing:border-box}
+    #yac-transfer details{border:1px solid var(--yac-line);padding:10px;margin:8px 0;border-radius:10px}
+    #yac-transfer summary{cursor:pointer;font-weight:bold}
+    #yac-transfer label{display:block;cursor:pointer;padding:6px;border-bottom:1px solid var(--yac-line)}
+    #yac-transfer label:has(:checked){background:var(--yac-wash)}
+    #yac-transfer input{margin-right:8px;vertical-align:middle}
+    #yac-transfer small{display:block;margin-left:22px;color:var(--yac-green);font-size:13px}
+    #yac-transfer footer{display:flex;justify-content:flex-end;position:sticky;bottom:0;padding:10px 0;background:var(--yac-paper)}
+    #yac-transfer footer button:last-child{background:#2452ce;color:#fff}
+    #yac-transfer button:disabled{opacity:.55;cursor:default}
     #yac-rules{width:min(565px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--yac-ink);background:var(--yac-paper);border:1px solid var(--yac-line);border-radius:18px;padding:20px;margin:auto;font:14px/1.45 Roboto,Arial,sans-serif}
     #yac-rules::backdrop{background:#07122596}
     #yac-rules h2{font-size:20px;margin:0 0 15px}
@@ -2011,7 +2071,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.16.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.17.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2214,7 +2274,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.16.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.17.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2974,6 +3034,148 @@
     for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
     (document.fullscreenElement||document.body).append(dialog);dialog.showModal();
   }
+  const sourcePrefix='yac:transfer:list:';
+  function transferVideo(key,name){
+    const record=stored(storePrefix+key),labels=readLabels('video:'+key);
+    const list=guideCatalog(record,stored(indexPrefix+key)).map(c=>({...c,name:displayName(labels,timeKey(c.time),c.title)}));
+    return {key,name,record,list,manual:localStorage.getItem(playlistManual+key)==='1'};
+  }
+  function openTransfer(listId,videos,refresh){
+    saveMarks();
+    const make=(tag,text='')=>{const el=document.createElement(tag);el.textContent=text;return el;};
+    const dialog=make('dialog');dialog.id='yac-transfer';
+    const source=make('select'),results=make('section'),message=make('p'),footer=make('footer');
+    const keep=button('Запомнить этот плейлист','Для переноса из него в другой плейлист',()=>{
+      try{
+        const names=Object.fromEntries(videos.map(v=>[v.key,v.original]));
+        localStorage.setItem(sourcePrefix+listId,JSON.stringify(names));
+        message.textContent='Запомнено видео: '+videos.length+'. Откройте другой плейлист и выберите этот список в «Переносе».';
+      }catch(e){message.textContent=e.message;}
+    });
+    const target=videos.map(v=>transferVideo(v.key,v.name));
+    const lists=new Map();
+    for(const k of Object.keys(localStorage)){
+      const prefix=[sourcePrefix,labelPrefix+'list:'].find(p=>k.startsWith(p));
+      if(!prefix)continue;
+      const key=k.slice(prefix.length);
+      if(!key||key===listId||lists.has(key))continue;
+      const originals=stored(sourcePrefix+key),labels=readLabels('list:'+key);
+      const entries=Object.keys({...originals,...labels.names}).filter(v=>/^[\w-]{11}$/.test(v))
+        .map(v=>transferVideo(v,displayName(labels,v,originals[v]||labels.names[v]||v)));
+      if(entries.length)lists.set(key,entries);
+    }
+    source.add(new Option('Выберите исходный плейлист',''));
+    for(const [key,entries] of lists)source.add(new Option(entries[0].name.slice(0,55)+' · '+entries.length+' видео · …'+key.slice(-8),key));
+    const choices=new Map();
+    const apply=button('Перенести','Добавить отмеченные галочки',commit);
+    function summary(){
+      const count=[...choices.values()].reduce((n,x)=>n+x.selected.size,0);
+      apply.disabled=!count;apply.textContent='Перенести ('+count+')';
+    }
+    function check(text,callback){
+      const label=make('label'),input=make('input');input.type='checkbox';
+      input.onchange=()=>{callback(input.checked);summary();};
+      label.append(input,document.createTextNode(text));return label;
+    }
+    function render(){
+      results.replaceChildren();choices.clear();summary();message.textContent='';
+      const all=lists.get(source.value)||[];
+      const from=all.filter(v=>v.manual||v.list.some(c=>v.record.marks?.[c.time]==='done'));
+      if(!from.length){
+        message.textContent=all.length?'У исходных видео нет доступных зелёных отметок.':'Откройте пройденный плейлист и нажмите «Запомнить этот плейлист», затем вернитесь сюда.';
+        return;
+      }
+      const blocks=[];
+      for(const to of target){
+        if(transferComplete(to)||all.some(v=>v.key===to.key))continue;
+        const block=make('details'),head=make('summary'),pick=make('select'),body=make('div');
+        const suggested=sameLocation(all,to);
+        const match=from.includes(suggested)?suggested:null;
+        head.textContent=to.name;
+        pick.setAttribute('aria-label','Источник для '+to.name);
+        pick.add(new Option('Выберите ролик с той же локацией',''));
+        for(const v of from)pick.add(new Option((transferComplete(v)?'✓ ':'')+v.name+' · '+v.key,v.key));
+        function pair(){
+          body.replaceChildren();choices.delete(to.key);summary();
+          const v=from.find(x=>x.key===pick.value);
+          if(!v)return;
+          const selected=new Set(),full=transferComplete(v);
+          choices.set(to.key,{to,v,selected});
+          const available=to.list.filter(c=>!['later','done'].includes(to.record.marks?.[c.time]));
+          const matches=transferMatches(v,to);
+          const completed=v.list.filter(c=>v.record.marks?.[c.time]==='done');
+          const reference=make('details');reference.append(make('summary','Собрано у первого автора · '+completed.length));
+          for(const c of completed)reference.append(make('p',fmt(c.time)+' '+c.name));
+          if(completed.length)body.append(reference);
+          const rows=make('div');
+          if(full&&to.list.length<2&&!Object.values(to.record.marks||{}).includes('later')){
+            body.append(check('Отметить ролик целиком без глав',on=>on?selected.add(null):selected.clear()));
+          }else if(!available.length){
+            body.append(make('p','Нет доступных глав. Проверьте загрузку и жёлтые отметки.'));
+          }else{
+            const boxes=[];
+            function selectWhere(text,test){
+              body.append(button(text,text,()=>{
+                selected.clear();
+                for(const [c,box] of boxes){box.checked=test(c);if(box.checked)selected.add(c.time);}
+                summary();
+              }));
+            }
+            if(full)selectWhere('Все главы этой локации',()=>true);
+            if(available.some(c=>matches.has(c.time)))selectWhere('Только совпадения по имени',c=>matches.has(c.time));
+            body.append(button('Снять выбор','Очистить выбор в этом видео',()=>{selected.clear();for(const [,box] of boxes)box.checked=false;summary();}));
+            for(const c of available){
+              const evidence=matches.get(c.time);
+              const row=check(fmt(c.time)+' '+c.name,on=>on?selected.add(c.time):selected.delete(c.time));
+              if(evidence)row.append(make('small','Совпадает с '+evidence.map(x=>fmt(x.time)+' '+x.name).join(' + ')));
+              boxes.push([c,row.firstChild]);rows.append(row);
+            }
+            body.append(rows);
+          }
+        }
+        pick.onchange=pair;block.append(head,pick,body);
+        if(match){pick.value=match.key;head.textContent='Сходное название · '+to.name;pair();}
+        blocks.push({block,match});
+      }
+      for(const {block} of blocks.sort((a,b)=>Number(!!b.match)-Number(!!a.match)))results.append(block);
+      message.textContent='Источник: '+from.length+' видео с прогрессом. Доступно для переноса: '+blocks.length+'. Похожих названий: '+blocks.filter(b=>b.match).length+'.';
+    }
+    function commit(){
+      try{
+        saveMarks();
+        const items=[],done=new Set(),whole=[],preview=[];
+        for(const {v,to,selected} of choices.values()){
+          if(!selected.size)continue;
+          const current=transferVideo(v.key,v.name);
+          if(current.manual!==v.manual||JSON.stringify(current.record.marks)!==JSON.stringify(v.record.marks)||JSON.stringify(current.list)!==JSON.stringify(v.list))throw Error('Прогресс источника изменился. Откройте перенос заново.');
+          const fresh=transferVideo(to.key,to.name);
+          if(JSON.stringify(fresh.list)!==JSON.stringify(to.list)||fresh.manual||[...selected].some(t=>t!==null&&fresh.record.marks?.[t]==='later'))throw Error('Список или отметки изменились. Откройте перенос заново.');
+          preview.push(v.name+' → '+to.name+' · '+(selected.has(null)?'весь ролик':selected.size+' гл.'));
+          if(selected.has(null))whole.push({key:playlistManual+to.key,before:localStorage.getItem(playlistManual+to.key),after:'1'});
+          for(const c of to.list){
+            const key=to.key+'@'+fmt(c.time);
+            items.push({key,video:to.key,seconds:c.time,original:c.title,initial:c.name});
+            if(selected.has(c.time))done.add(key);
+          }
+        }
+        const plan=completionWrites(localStorage,storePrefix,items,done);
+        if(!plan.changes.length&&!whole.length){message.textContent='Нет новых отметок.';return;}
+        if(!confirm('Добавить отметки? Глав: '+plan.preview.length+', роликов без глав: '+whole.length+'\n'+preview.join('\n')))return;
+        writeBatch(localStorage,[...plan.changes,...whole]);
+        for(const row of items)if(row.video===markVideo&&done.has(row.key)){
+          marks[row.seconds]='done';delete rewatchCoverage[row.seconds];
+        }
+        dialog.close();refreshMarks();refreshTools();refreshPlaylists();refresh(plan.preview.length+whole.length);
+      }catch(e){message.textContent=e.message;}
+    }
+    source.onchange=render;
+    footer.append(button('Закрыть','Без переноса',()=>dialog.close()),apply);
+    dialog.append(make('h2','Перенос прогресса'),make('p','Куда: '+target[0].name+' и другие видео ('+target.length+'). Чтобы использовать этот список как источник, запомните его.'),keep,
+      make('h3','Откуда перенести'),source,make('p','Раскройте нужное видео и сверьте локацию. Для разных переводов выберите пару вручную. Отметьте только подтверждённые главы. Жёлтые отметки сохраняются. Одинаковые ID уже имеют общий прогресс.'),message,results,footer);
+    dialog.onclose=()=>dialog.remove();
+    for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
+    (document.fullscreenElement||document.body).append(dialog);render();dialog.showModal();
+  }
   function openGuide(listId,items,single=false){
     if(document.querySelector('#yac-guide'))return;
     const dialog=document.createElement('dialog');dialog.id='yac-guide';
@@ -3158,6 +3360,19 @@
     controls.className='yac-guide-controls';controls.append(region,type,label);
     const coverage=make('div');coverage.className='yac-coverage';
     coverage.append(info,scan);
+    if(listId&&!single){
+      const transfer=button('Перенос','Перенести прогресс из другого плейлиста',()=>{
+        if(job){notice='Дождитесь загрузки глав.';render();return;}
+        openTransfer(listId,videos,count=>{
+          for(const v of videos){
+            v.record=stored(storePrefix+v.key);
+            v.manual=localStorage.getItem(playlistManual+v.key)==='1';
+          }
+          notice='Добавлено отметок: '+count;render();
+        });
+      });
+      coverage.append(transfer);
+    }
     if(single&&listId)coverage.prepend(make('small','Пока доступно только текущее видео. Откройте список роликов для поиска по плейлисту.'));
     dialog.append(head,searchBox(query),controls,coverage,scopeText,chips,progress,results);
     region.onchange=()=>{type.value='';render();};

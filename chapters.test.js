@@ -5,6 +5,38 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+function transferFixture(names,done=[]){
+  return {list:names.map((name,time)=>({time,name})),record:{marks:Object.fromEntries(done.map(t=>[t,'done']))}};
+}
+test('location suggestions require an unambiguous different video',()=>{
+  const {sameLocation}=require('./youtube-auto-chapters.user.js');
+  const original={key:'4Nfu7a0QnEQ',name:'Star Wars Jedi Survivor - Кобо: Место крушения в ущелье (Все коллекционные предметы)'};
+  const target={key:'other',name:'Кобо: Место крушения в ущелье'};
+  assert.equal(sameLocation([original],target),original);
+  assert.equal(sameLocation([original],original),null);
+  assert.equal(sameLocation([original,{...original,key:'third'}],target),null);
+  assert.equal(sameLocation([original],{...target,name:'Джеда: Место крушения в ущелье'}),null);
+});
+test('only completed videos or explicit manual completion allow a whole transfer',()=>{
+  const {transferComplete}=require('./youtube-auto-chapters.user.js');
+  assert.equal(transferComplete(transferFixture([])),false);
+  assert.equal(transferComplete(transferFixture(['a','b'],[0])),false);
+  assert.equal(transferComplete(transferFixture(['a','b'],[1,0])),true);
+  assert.equal(transferComplete({...transferFixture([]),manual:true}),true);
+});
+test('transfer ignores order, bare numbers, ambiguous names and missing parts of a chapter',()=>{
+  const {transferMatches}=require('./youtube-auto-chapters.user.js');
+  const source=transferFixture(['Chest #1 (Undercut Hair)','Chest #2','Databank #3 (The Path)','4 (Эссенция - "Стойкость")'],[0,1,3]);
+  const target=transferFixture(['Сундук №2','Эссенция №7 (Стойкость)','Сундук №8 (Undercut Hair) и Банк данных №1 (The Path)']);
+  assert.deepEqual([...transferMatches(source,target).keys()],[1]);
+  source.record.marks[2]='done';
+  assert.deepEqual([...transferMatches(source,target).keys()],[1,2]);
+  source.list.push({name:'Chest #5 (Undercut Hair)',time:4});
+  assert.deepEqual([...transferMatches(source,target).keys()],[1]);
+  target.list.push({name:'Эссенция №8 (Стойкость)',time:3});
+  assert.equal(transferMatches(source,target).size,0);
+});
+
 test('section editor keeps chapter times and scopes identical headings by their first timestamp',()=>{
   const {parse,sectionItems}=require('./youtube-auto-chapters.user.js');
   const chapters=parse('00:00 - Начало\nКОМНАТА ДВОЙСТВЕННОСТИ\n00:19 - 1 (Банк данных 1/1)\n01:26 - 2 (Сокровище 1/1)\nПАЛАТА РАЗУМА\n04:01 - Банк данных\nОПУСТОШЁННОЕ ПОСЕЛЕНИЕ\n39:36 - 1 (Сокровище 1/1)\nПАЛАТА РАЗУМА\n43:15 - Сундук');
