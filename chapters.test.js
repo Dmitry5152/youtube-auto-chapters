@@ -5,6 +5,27 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
+test('playlist indexing reads escaped mobile descriptions only for the requested video',()=>{
+  const {pageChapters}=require('./youtube-auto-chapters.user.js');
+  const content="00:00 Начало\n00:19 Кобо\n04:01 Jedi's Path";
+  const data={currentVideoEndpoint:{watchEndpoint:{videoId:'vTfDaqkbG0k'}},
+    engagementPanels:[{engagementPanelSectionListRenderer:{content:{structuredDescriptionContentRenderer:{
+      items:[{expandableVideoDescriptionBodyRenderer:{attributedDescriptionBodyText:{content}}}]
+    }}}}]};
+  const escaped=JSON.stringify(JSON.stringify(data)).slice(1,-1).replaceAll('\\"','\\x22').replaceAll("'","\\'");
+  const html="var ytInitialPlayerResponse = null; var ytInitialData = '"+escaped+"';";
+  assert.deepEqual(pageChapters(html,'vTfDaqkbG0k').map(c=>c.time),[0,19,241]);
+  assert.throws(()=>pageChapters(html,'other'),/описание/);
+});
+
+test('playlist indexing separates missing timestamps from blocked and unknown pages',()=>{
+  const {pageChapters}=require('./youtube-auto-chapters.user.js');
+  const page=data=>'var ytInitialPlayerResponse = '+JSON.stringify(data);
+  assert.deepEqual(pageChapters(page({videoDetails:{videoId:'a',shortDescription:'No timestamps'}}),'a'),[]);
+  assert.throws(()=>pageChapters(page({playabilityStatus:{status:'LOGIN_REQUIRED'}}),'a'),/LOGIN_REQUIRED/);
+  assert.throws(()=>pageChapters('<html></html>','a'),/описание/);
+});
+
 function transferFixture(names,done=[]){
   return {list:names.map((name,time)=>({time,name})),record:{marks:Object.fromEntries(done.map(t=>[t,'done']))}};
 }

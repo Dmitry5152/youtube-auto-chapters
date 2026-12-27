@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.18.0
+// @version      1.18.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -737,7 +737,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -935,6 +935,20 @@
     #yac-guide{width:min(840px,95vw);height:min(84dvh,800px);border-radius:20px}
     #yac-guide[open]{display:flex;flex-direction:column;gap:12px}
     #yac-guide :is(header,.yac-guide-controls,.yac-coverage),#yac-labels :is(footer,div){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    #yac-guide .yac-index-report{flex:none;background:var(--yac-soft);border:1px solid var(--yac-line);border-radius:12px;padding:12px 14px;display:grid;gap:7px;min-width:0;font:14px/1.4 Roboto,Arial,sans-serif}
+    #yac-guide .yac-index-report[hidden],#yac-guide .yac-index-report [hidden]{display:none!important}
+    #yac-guide .yac-index-report>div:first-child{display:flex;justify-content:space-between;gap:12px}
+    #yac-guide .yac-index-report b,#yac-guide .yac-index-report summary{color:var(--yac-blue)}
+    #yac-guide .yac-index-report progress{width:100%;height:8px;appearance:none;border:0;border-radius:8px;overflow:hidden;background:var(--yac-line);accent-color:var(--yac-blue)}
+    #yac-guide .yac-index-report progress::-webkit-progress-bar{background:var(--yac-line)}
+    #yac-guide .yac-index-report progress::-webkit-progress-value{background:var(--yac-blue);border-radius:8px;transition:width .15s}
+    #yac-guide .yac-index-report>div:nth-child(3){overflow-wrap:anywhere;font-weight:600}
+    #yac-guide .yac-index-report>div:nth-child(4){color:var(--yac-muted);font-size:13px}
+    #yac-guide .yac-index-report details{margin:0;padding:0}
+    #yac-guide .yac-index-report details>div{max-height:22vh;overflow:auto}
+    #yac-guide .yac-index-report details>div>div{padding:7px 0;border-top:1px solid var(--yac-line)}
+    #yac-guide .yac-index-report small{display:block}
+    #yac-guide .yac-index-report a:hover{text-decoration:underline}
     #yac-guide .yac-scope{font-size:13px;line-height:1.45;color:var(--yac-muted);flex:none}
     #yac-guide .yac-scope.yac-partial{color:var(--yac-gold);background:color-mix(in srgb,var(--yac-gold) 9%,transparent);border-radius:8px;padding:7px 10px}
     #yac-guide header h2{margin-right:auto}
@@ -2082,7 +2096,22 @@
   // Read JSON only, never execute scripts from the standalone watch page.
   function watchJson(html,name){
     const match=new RegExp('\\b'+name+'\\s*=\\s*\\{').exec(html);
-    if(!match)return null;
+    if(!match){
+      // Some watch pages store JSON inside a single-quoted, hex-escaped string.
+      const prefix=new RegExp('\\b'+name+"\\s*=\\s*'").exec(html);
+      if(!prefix)return null;
+      const start=prefix.index+prefix[0].length;
+      for(let i=start;i<html.length;i++){
+        if(html[i]==='\\'){i++;continue;}
+        if(html[i]!=="'")continue;
+        try{
+          const json=html.slice(start,i).replace(/\\(x[\da-f]{2}|.)/gi,(s,code)=>
+            code.length===3?'\\u00'+code.slice(1):code==="'"?"'":s);
+          return JSON.parse(JSON.parse('"'+json+'"'));
+        }catch{return null;}
+      }
+      return null;
+    }
     const start=match.index+match[0].length-1;
     let depth=0,quoted=false;
     for(let i=start;i<html.length;i++){
@@ -2097,7 +2126,40 @@
     }
     return null;
   }
-  let recovery=null;
+  function pageChapters(html,key){
+    const playerData=watchJson(html,'ytInitialPlayerResponse');
+    const details=playerData?.videoDetails;
+    const initial=watchJson(html,'ytInitialData');
+    const texts=[];
+    if(details?.videoId===key)texts.push(details.shortDescription);
+    if(initial?.currentVideoEndpoint?.watchEndpoint?.videoId===key){
+      for(const panel of initial.engagementPanels||[]){
+        const body=panel?.engagementPanelSectionListRenderer?.content?.structuredDescriptionContentRenderer;
+        for(const item of body?.items||[]){
+          const desc=item.expandableVideoDescriptionBodyRenderer;
+          if(desc)texts.push(desc.attributedDescriptionBodyText?.content,desc.colorSampledDescriptionBodyText?.content);
+        }
+      }
+      for(const item of initial.contents?.twoColumnWatchNextResults?.results?.results?.contents||[]){
+        const info=item.videoSecondaryInfoRenderer;
+        if(info)texts.push(info.attributedDescription?.content,info.description?.runs?.map(r=>r.text).join(''));
+      }
+    }
+    for(const text of texts){
+      if(!text)continue;
+      const list=parse(text);
+      if(list.length>=2)return list;
+    }
+    if(initial?.currentVideoEndpoint?.watchEndpoint?.videoId===key){
+      const native=nativeFrom([initial]);
+      if(native.length>=2)return native;
+    }
+    const status=playerData?.playabilityStatus?.status;
+    if(status&&status!=='OK')throw Error('Видео недоступно · '+status);
+    if(!texts.some(t=>typeof t==='string'))throw Error('YouTube не предоставил описание ролика');
+    return [];
+  }
+  let recovery=null,indexScan=null;
   function recoverPlaylist(videoId,missing){
     if(recovery?.videoId!==videoId)recovery=null;
     if(!missing||!new URLSearchParams(location.search).has('list'))return;
@@ -2150,7 +2212,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.18.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.18.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2353,7 +2415,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.18.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.18.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -3051,10 +3113,7 @@
     const response=await fetch('/watch?v='+encodeURIComponent(key),{credentials:'omit',redirect:'error',signal});
     if(!response.ok)throw Error(String(response.status));
     const html=await response.text();
-    const details=watchJson(html,'ytInitialPlayerResponse')?.videoDetails;
-    const initial=watchJson(html,'ytInitialData');
-    let list=details?.videoId===key?parse(details.shortDescription):[];
-    if(list.length<2&&initial?.currentVideoEndpoint?.watchEndpoint?.videoId===key)list=nativeFrom([initial]);
+    const list=pageChapters(html,key);
     if(list.length<2)return [];
     const result=list.map(({time,title})=>({time,title}));
     localStorage.setItem(indexPrefix+key,JSON.stringify(result));
@@ -3429,28 +3488,64 @@
         type.value='';render();
       },{rows,before,total:videos.length,profile,progress:progressOnly,openProgress:()=>editLoaded(false,true),context:terms?(profile.jedi?'Star Wars Jedi Survivor':''):videos.filter(v=>v.list.length).map(v=>v.key+' '+v.name).join(' / ')});
     }
+    const report=make('div'),line=make('div'),state=make('strong'),percent=make('b'),meter=make('progress'),current=make('div'),totals=make('div'),failures=make('details'),caption=make('summary'),issues=make('div');
+    report.className='yac-index-report';report.hidden=true;
+    state.setAttribute('role','status');meter.setAttribute('aria-label','Загрузка глав');
+    line.append(state,percent);failures.append(caption,issues);report.append(line,meter,current,totals,failures);
     const scan=button('Загрузить главы','Запросить недостающие главы у YouTube',async()=>{
       if(job){job.abort();return;}
       const pending=videos.filter(v=>v.list.length<2);
-      job=new AbortController();
-      let processed=0,failed=0;
+      if(!pending.length)return;
+      job=new AbortController();notice='';
+      let processed=0,loaded=0,empty=0,errors=0,stop='';
+      const stats={listId,total:pending.length,failures:[]};
+      indexScan=stats;
+      report.hidden=false;issues.replaceChildren();failures.open=false;meter.max=pending.length;
+      function update(){
+        const count=empty+errors;
+        meter.value=processed;
+        percent.textContent=Math.floor(processed*100/pending.length)+'%';
+        state.textContent=(stop||'Проверено')+' · '+processed+' из '+pending.length;
+        totals.textContent='Загружено: '+loaded+'   ·   Без глав: '+empty+'   ·   Ошибок: '+errors;
+        failures.hidden=!count;caption.textContent='Показать ролики без результата ('+count+')';
+        Object.assign(stats,{processed,loaded,empty,errors,stop});
+      }
+      function problem(v,reason){
+        const row=make('div'),link=make('a',v.name);
+        link.href='/watch?v='+encodeURIComponent(v.key)+'&list='+encodeURIComponent(listId||'');
+        link.target='_blank';link.rel='noopener';
+        row.append(link,make('small',reason));issues.append(row);
+        stats.failures.push({video:v.key,reason});
+      }
+      update();render();
       try{
         for(const v of pending){
           if(job.signal.aborted)break;
-          notice='Проверяю '+(processed+1)+'/'+pending.length;
-          if(processed===0)render();else progress.textContent=notice;
+          stats.current=v.key;
+          current.textContent=(processed+1)+'/'+pending.length+' · '+v.name;
+          current.title=v.name;
           try{
             v.list=await indexVideo(v.key,AbortSignal.any([job.signal,AbortSignal.timeout(15000)]));
-            if(v.list.length<2)failed++;
+            if(v.list.length<2){empty++;problem(v,'В описании нет двух таймкодов и встроенных глав не найдено');}
+            else loaded++;
           }catch(e){
             if(job.signal.aborted)break;
-            failed++;
-            if(['429','403'].includes(e.message)||e.name==='QuotaExceededError'){notice='Загрузка остановлена: '+e.message;return;}
+            errors++;
+            const reason=e.name==='TimeoutError'?'Нет ответа за 15 секунд':e.name==='QuotaExceededError'?'Хранилище заполнено':
+              e.name==='TypeError'?'Сбой сети или перенаправление страницы':/^\d+$/.test(e.message)?'YouTube HTTP '+e.message:e.message;
+            problem(v,reason);
+            if(['429','403'].includes(e.message)||e.name==='QuotaExceededError')stop='Остановлено · '+reason;
           }
-          processed++;
+          processed++;update();
+          if(stop)break;
         }
-        notice=(job.signal.aborted?'Остановлено. ':'')+'Проверено: '+processed+' · Не удалось получить главы: '+failed;
-      }finally{job=null;if(dialog.open)render();}
+      }finally{
+        if(job.signal.aborted)stop='Остановлено';
+        else if(!stop)stop='Проверено';
+        current.hidden=false;
+        current.textContent=(processed===pending.length?'Последний ролик · ':'Остановка · ')+current.title;
+        update();job=null;if(dialog.open)render();
+      }
     });
     dialog.setAttribute('aria-label','Путеводитель');
     const heading=make('h2','Путеводитель');
@@ -3473,7 +3568,7 @@
       coverage.append(transfer);
     }
     if(single&&listId)coverage.prepend(make('small','Пока доступно только текущее видео. Откройте список роликов для поиска по плейлисту.'));
-    dialog.append(head,searchBox(query),controls,coverage,scopeText,chips,progress,results);
+    dialog.append(head,searchBox(query),controls,coverage,report,scopeText,chips,progress,results);
     region.onchange=()=>{type.value='';render();};
     query.oninput=type.onchange=unfinished.onchange=render;
     dialog.onclose=()=>{job?.abort();dialog.remove();};
