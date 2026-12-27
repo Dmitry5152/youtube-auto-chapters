@@ -29,9 +29,39 @@ test('one click transfers only unique equal titles and protects bookmarks and re
   assert.deepEqual([...plan.get('d').selected],[1]);
   assert.equal(quickTransfers([a],[b,{...b,key:'other'}]).size,0);
   assert.equal(quickTransfers([a,{...a,key:'other'}],[b]).size,0);
-  assert.equal(quickTransfers([a],[{...b,name:'Кобо (Все коллекционные предметы)'}]).size,0);
+  assert.equal(quickTransfers([a],[{...b,name:'Кобо (Побочные задания)'}]).size,0);
   assert.equal(quickTransfers([a],[a]).size,0);
   assert.deepEqual([...quickTransfers([a],[{...b,...transferFixture([])}]).get('b').selected],[null]);
+});
+test('Path of Restoration transfers five finds and flags two extra chapters in both directions',()=>{
+  const {quickTransfers}=require('./youtube-auto-chapters.user.js');
+  const title='Star Wars Jedi Survivor - Джеда: Путь восстановления';
+  const a={key:'a',name:title+' (Головоломка и все коллекционные предметы)',...transferFixture(
+    ['Databank 1','Databank 2','Chest 1','Solving the Path of Restoration Puzzle','Databank 3 & Essence'],[0,1,2,3,4])};
+  const b={key:'b',name:title+' (Все коллекционные предметы)',...transferFixture(
+    ['Начало','1 (Банк данных 1/3)','(Охотник за головами "Юхонг")','3 (Банк данных 2/3)','3 (Сундук 1/1)','4 (Банк данных 3/3)','5 (Эссенция 1/1)'])};
+  const plan=quickTransfers([a],[b]).get('b');
+  assert.deepEqual([...plan.selected],[1,3,4,5,6]);
+  assert.deepEqual([...plan.review],[0,2]);
+  delete a.record.marks[0];
+  assert.deepEqual([...quickTransfers([a],[b]).get('b').selected],[4,6]);
+  b.record.marks={1:'done',3:'done',4:'done',5:'done',6:'done'};
+  a.record.marks={};
+  const reverse=quickTransfers([b],[a]).get('a');
+  assert.deepEqual([...reverse.selected],[0,1,2,4]);
+  assert.deepEqual([...reverse.review],[3]);
+  b.record.marks[6]='later';
+  assert.ok(!quickTransfers([b],[a]).get('a').selected.has(4));
+});
+test('mixed chapters and review writes respect incomplete collections and existing marks',()=>{
+  const {collectionMatches,completionWrites}=require('./youtube-auto-chapters.user.js');
+  const from=transferFixture(['11-12 (Банк данных 4/4 + Эссенция силы 1/1)'],[0]);
+  const to=transferFixture(['Essence','Databank 1','Chest 1']);
+  assert.deepEqual([...collectionMatches(from,to).result.keys()],[0]);
+  const items=to.list.map(c=>({key:String(c.time),video:'v',seconds:c.time,original:c.name}));
+  const storage={getItem:()=>JSON.stringify({marks:{0:'done',1:'later'}})};
+  const plan=completionWrites(storage,'p:',items,new Set(),new Set(['0','1','2']));
+  assert.deepEqual(JSON.parse(plan.changes[0].after).marks,{0:'done',1:'later',2:'later'});
 });
 test('only completed videos or explicit manual completion allow a whole transfer',()=>{
   const {transferComplete}=require('./youtube-auto-chapters.user.js');
