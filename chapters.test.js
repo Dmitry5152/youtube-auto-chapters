@@ -17,6 +17,22 @@ test('location suggestions require an unambiguous different video',()=>{
   assert.equal(sameLocation([original,{...original,key:'third'}],target),null);
   assert.equal(sameLocation([original],{...target,name:'Джеда: Место крушения в ущелье'}),null);
 });
+test('one click transfers only unique equal titles and protects bookmarks and repeats',()=>{
+  const {quickTransfers}=require('./youtube-auto-chapters.user.js');
+  const a={key:'a',name:'Кобо',...transferFixture(['a','b'],[0,1])};
+  const b={key:'b',name:'  КОБО ',...transferFixture(['a','b','c'],[1])};
+  b.record.marks[2]='later';
+  const c={key:'c',name:'Джеда',...transferFixture(['Chest #2 (Undercut Hair)','Chest #1'],[0])};
+  const d={key:'d',name:'Джеда',...transferFixture(['Сундук №2','Сундук №7 (Undercut Hair)'])};
+  const plan=quickTransfers([a,c],[b,d]);
+  assert.deepEqual([...plan.get('b').selected],[0]);
+  assert.deepEqual([...plan.get('d').selected],[1]);
+  assert.equal(quickTransfers([a],[b,{...b,key:'other'}]).size,0);
+  assert.equal(quickTransfers([a,{...a,key:'other'}],[b]).size,0);
+  assert.equal(quickTransfers([a],[{...b,name:'Кобо (Все коллекционные предметы)'}]).size,0);
+  assert.equal(quickTransfers([a],[a]).size,0);
+  assert.deepEqual([...quickTransfers([a],[{...b,...transferFixture([])}]).get('b').selected],[null]);
+});
 test('only completed videos or explicit manual completion allow a whole transfer',()=>{
   const {transferComplete}=require('./youtube-auto-chapters.user.js');
   assert.equal(transferComplete(transferFixture([])),false);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.17.0
+// @version      1.17.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -408,6 +408,27 @@
   function transferComplete(v){
     return v.manual||v.list.length>=2&&v.list.every(c=>v.record.marks?.[c.time]==='done');
   }
+  function quickTransfers(source,target){
+    const plan=new Map();
+    for(const to of target){
+      if(transferComplete(to)||source.some(v=>v.key===to.key))continue;
+      const v=sameLocation(source,to);
+      if(!v||sameLocation(target,v)!==to||normal(v.name)!==normal(to.name))continue;
+      const full=transferComplete(v),selected=new Set();
+      const marks=to.record.marks||{};
+      if(to.list.length<2){
+        if(full&&!Object.values(marks).includes('later'))selected.add(null);
+      }else{
+        const matches=full?null:transferMatches(v,to);
+        for(const c of to.list){
+          if(['done','later'].includes(marks[c.time]))continue;
+          if(full||matches.has(c.time))selected.add(c.time);
+        }
+      }
+      if(selected.size)plan.set(to.key,{to,v,selected});
+    }
+    return plan;
+  }
   // Numbers describe each author's route. Only a specific name can identify an item.
   function namedFinds(title){
     const keys=[];
@@ -660,7 +681,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -877,6 +898,8 @@
     #yac-transfer small{display:block;margin-left:22px;color:var(--yac-green);font-size:13px}
     #yac-transfer footer{display:flex;justify-content:flex-end;position:sticky;bottom:0;padding:10px 0;background:var(--yac-paper)}
     #yac-transfer footer button:last-child{background:#2452ce;color:#fff}
+    #yac-transfer .yac-quick-transfer{width:100%;margin:8px 0;background:#2452ce;color:#fff;font-weight:600}
+    #yac-transfer .yac-quick-transfer[hidden]{display:none}
     #yac-transfer button:disabled{opacity:.55;cursor:default}
     #yac-rules{width:min(565px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--yac-ink);background:var(--yac-paper);border:1px solid var(--yac-line);border-radius:18px;padding:20px;margin:auto;font:14px/1.45 Roboto,Arial,sans-serif}
     #yac-rules::backdrop{background:#07122596}
@@ -2071,7 +2094,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.17.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.17.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2274,7 +2297,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.17.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({playerTitles,captionScan,lastCaptionFailure,version:'1.17.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -3066,11 +3089,16 @@
     }
     source.add(new Option('Выберите исходный плейлист',''));
     for(const [key,entries] of lists)source.add(new Option(entries[0].name.slice(0,55)+' · '+entries.length+' видео · …'+key.slice(-8),key));
+    if(lists.size===1)source.selectedIndex=1;
     const choices=new Map();
-    const apply=button('Перенести','Добавить отмеченные галочки',commit);
+    let quick=new Map();
+    const apply=button('Перенести','Добавить отмеченные галочки',()=>commit(false));
+    const auto=button('Перенести совпадения','Сразу применить совпадения без дополнительного подтверждения',()=>commit(true));
+    auto.className='yac-quick-transfer';
     function summary(){
       const count=[...choices.values()].reduce((n,x)=>n+x.selected.size,0);
       apply.disabled=!count;apply.textContent='Перенести ('+count+')';
+      auto.hidden=!quick.size||!!count;
     }
     function check(text,callback){
       const label=make('label'),input=make('input');input.type='checkbox';
@@ -3078,8 +3106,11 @@
       label.append(input,document.createTextNode(text));return label;
     }
     function render(){
-      results.replaceChildren();choices.clear();summary();message.textContent='';
       const all=lists.get(source.value)||[];
+      quick=quickTransfers(all,target);
+      const count=[...quick.values()].reduce((n,x)=>n+x.selected.size,0);
+      auto.textContent='Перенести совпадения · видео '+quick.size+' · отметок '+count;
+      results.replaceChildren();choices.clear();summary();message.textContent='';
       const from=all.filter(v=>v.manual||v.list.some(c=>v.record.marks?.[c.time]==='done'));
       if(!from.length){
         message.textContent=all.length?'У исходных видео нет доступных зелёных отметок.':'Откройте пройденный плейлист и нажмите «Запомнить этот плейлист», затем вернитесь сюда.';
@@ -3134,22 +3165,26 @@
           }
         }
         pick.onchange=pair;block.append(head,pick,body);
-        if(match){pick.value=match.key;head.textContent='Сходное название · '+to.name;pair();}
+        if(match){
+          pick.value=match.key;
+          head.textContent=(quick.has(to.key)?'✓ Совпадение · ':'Сходное название · ')+to.name;
+          pair();
+        }
         blocks.push({block,match});
       }
       for(const {block} of blocks.sort((a,b)=>Number(!!b.match)-Number(!!a.match)))results.append(block);
       message.textContent='Источник: '+from.length+' видео с прогрессом. Доступно для переноса: '+blocks.length+'. Похожих названий: '+blocks.filter(b=>b.match).length+'.';
     }
-    function commit(){
+    function commit(automatic){
       try{
         saveMarks();
         const items=[],done=new Set(),whole=[],preview=[];
-        for(const {v,to,selected} of choices.values()){
+        for(const {v,to,selected} of (automatic?quick:choices).values()){
           if(!selected.size)continue;
           const current=transferVideo(v.key,v.name);
           if(current.manual!==v.manual||JSON.stringify(current.record.marks)!==JSON.stringify(v.record.marks)||JSON.stringify(current.list)!==JSON.stringify(v.list))throw Error('Прогресс источника изменился. Откройте перенос заново.');
           const fresh=transferVideo(to.key,to.name);
-          if(JSON.stringify(fresh.list)!==JSON.stringify(to.list)||fresh.manual||[...selected].some(t=>t!==null&&fresh.record.marks?.[t]==='later'))throw Error('Список или отметки изменились. Откройте перенос заново.');
+          if(JSON.stringify(fresh.list)!==JSON.stringify(to.list)||fresh.manual||[...selected].some(t=>t===null?Object.values(fresh.record.marks||{}).includes('later'):fresh.record.marks?.[t]==='later'))throw Error('Список или отметки изменились. Откройте перенос заново.');
           preview.push(v.name+' → '+to.name+' · '+(selected.has(null)?'весь ролик':selected.size+' гл.'));
           if(selected.has(null))whole.push({key:playlistManual+to.key,before:localStorage.getItem(playlistManual+to.key),after:'1'});
           for(const c of to.list){
@@ -3160,7 +3195,7 @@
         }
         const plan=completionWrites(localStorage,storePrefix,items,done);
         if(!plan.changes.length&&!whole.length){message.textContent='Нет новых отметок.';return;}
-        if(!confirm('Добавить отметки? Глав: '+plan.preview.length+', роликов без глав: '+whole.length+'\n'+preview.join('\n')))return;
+        if(!automatic&&!confirm('Добавить отметки? Глав: '+plan.preview.length+', роликов без глав: '+whole.length+'\n'+preview.join('\n')))return;
         writeBatch(localStorage,[...plan.changes,...whole]);
         for(const row of items)if(row.video===markVideo&&done.has(row.key)){
           marks[row.seconds]='done';delete rewatchCoverage[row.seconds];
@@ -3171,7 +3206,7 @@
     source.onchange=render;
     footer.append(button('Закрыть','Без переноса',()=>dialog.close()),apply);
     dialog.append(make('h2','Перенос прогресса'),make('p','Куда: '+target[0].name+' и другие видео ('+target.length+'). Чтобы использовать этот список как источник, запомните его.'),keep,
-      make('h3','Откуда перенести'),source,make('p','Раскройте нужное видео и сверьте локацию. Для разных переводов выберите пару вручную. Отметьте только подтверждённые главы. Жёлтые отметки сохраняются. Одинаковые ID уже имеют общий прогресс.'),message,results,footer);
+      make('h3','Откуда перенести'),source,auto,make('p','Быстрый перенос сразу добавит отметки для роликов с одинаковыми названиями. Для пройденных роликов берутся все главы, для остальных — только уникальные совпадения предметов. Жёлтые закладки сохраняются. Для ручного выбора раскройте ролик.'),message,results,footer);
     dialog.onclose=()=>dialog.remove();
     for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
     (document.fullscreenElement||document.body).append(dialog);render();dialog.showModal();
