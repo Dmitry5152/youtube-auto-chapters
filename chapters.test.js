@@ -5,12 +5,14 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
-test('reverse playback follows speed, limits jumps after buffering and stops at zero',()=>{
+test('reverse playback advances in 30 evenly spaced steps per second and stops at zero',()=>{
   const {reverseTarget}=require('./youtube-auto-chapters.user.js');
-  assert.equal(reverseTarget(6,80,0.5),5.96);
-  assert.equal(reverseTarget(6,80,2),5.84);
-  assert.equal(reverseTarget(6,2000,1),5.75);
-  assert.equal(reverseTarget(0.02,80,1),0);
+  for(const rate of [0.5,1,2]){
+    let t=6;
+    for(let i=0;i<30;i++)t=reverseTarget(t,rate);
+    assert.ok(Math.abs(t-(6-rate))<1e-10);
+  }
+  assert.equal(reverseTarget(0.02,1),0);
 });
 
 test('playlist indexing reads escaped mobile descriptions only for the requested video',()=>{
