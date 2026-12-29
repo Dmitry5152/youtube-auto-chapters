@@ -5,14 +5,23 @@ const {category, parseLabels, watchJson, translateItems, itemStats, planetOf, un
   translationRequest, replaceTerm, batchChanges, applyNames, writeBatch} = require('./youtube-auto-chapters.user.js');
 const jedi = guideProfile({}, ['Star Wars Jedi Survivor - Джеда: Путь убеждения']);
 
-test('reverse playback advances in 30 evenly spaced steps per second and stops at zero',()=>{
+test('reverse playback detects frame rates despite repeated frames and missed callbacks',()=>{
+  const {reverseFps}=require('./youtube-auto-chapters.user.js');
+  assert.equal(reverseFps([0,.034,.017,.016]),60);
+  assert.equal(reverseFps([0,.034,.066,.033]),30);
+  assert.equal(reverseFps([.020,.040]),50);
+  assert.equal(reverseFps([.042,.083]),24);
+  assert.equal(reverseFps([0,0]),60);
+});
+
+test('reverse playback preserves speed up to 60 steps per second and stops at zero',()=>{
   const {reverseTarget}=require('./youtube-auto-chapters.user.js');
-  for(const rate of [0.5,1,2]){
+  for(const fps of [24,30,50,60])for(const rate of [0.5,1,2]){
     let t=6;
-    for(let i=0;i<30;i++)t=reverseTarget(t,rate);
+    for(let i=0;i<fps;i++)t=reverseTarget(t,rate,fps);
     assert.ok(Math.abs(t-(6-rate))<1e-10);
   }
-  assert.equal(reverseTarget(0.02,1),0);
+  assert.equal(reverseTarget(0.01,1,60),0);
 });
 
 test('playlist indexing reads escaped mobile descriptions only for the requested video',()=>{

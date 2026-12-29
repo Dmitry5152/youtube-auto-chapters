@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.19.1
+// @version      1.20.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -737,7 +737,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -1640,10 +1640,15 @@
   }
   // Schedule against a steady clock, but never queue seeks or skip ahead
   // after buffering. On slower decoders the route simply plays more slowly.
-  const reverseInterval=1000/30;
   let reverse=null,reverseButton=null;
-  function reverseTarget(time,rate){
-    const next=time-rate/30;
+  function reverseFps(gaps){
+    // Missing presentation callbacks can double a gap. Use the shortest
+    // observed interval between distinct frames, allowing for ms rounding.
+    const gap=Math.min(...gaps.filter(d=>d>0.005));
+    return [60,50,48,30,25,24].find(fps=>Math.abs(gap-1/fps)<0.0012)||60;
+  }
+  function reverseTarget(time,rate,fps){
+    const next=time-rate/fps;
     return next<0.001?0:next;
   }
   function paintReverse(){
@@ -1658,6 +1663,8 @@
   function stopReverse(){
     if(!reverse)return;
     clearTimeout(reverse.timer);
+    cancelAnimationFrame(reverse.animation);
+    if(reverse.probe!=null)reverse.v.cancelVideoFrameCallback?.(reverse.probe);
     reverse.v.removeEventListener('seeked',reverse.ready);
     reverse=null;lastSample=null;
     paintReverse();
@@ -1673,13 +1680,37 @@
     cancelReloadResume('reverse');
     collectPlayback(v);flushPosition();stopQueue();loopTime=null;loopPendingUntil=0;
     lastSample=null;lastSeekRequest=null;
-    const task={v,key:id,target:v.currentTime,due:performance.now()+reverseInterval,ready};
+    const formats=playerResponse()?.streamingData?.adaptiveFormats||[];
+    const rates=new Set(formats.filter(f=>f.width===v.videoWidth&&f.height===v.videoHeight&&f.fps>0).map(f=>f.fps));
+    const fps=rates.size===1?Math.min(60,...rates):60;
+    const task={v,key:id,target:v.currentTime,due:performance.now()+1000/fps,ready,fps};
     reverse=task;v.pause();paintReverse();refreshTools();
+    if(rates.size!==1&&v.requestVideoFrameCallback&&v.playbackRate===1){
+      let last;
+      const gaps=[];
+      task.probe=v.requestVideoFrameCallback(function sample(_,frame){
+        if(task!==reverse||v.playbackRate!==1)return;
+        if(last!=null)gaps.push(last-frame.mediaTime);
+        last=frame.mediaTime;
+        if(gaps.length<12)task.probe=v.requestVideoFrameCallback(sample);
+        else task.fps=reverseFps(gaps);
+      });
+    }
     function ready(){
       if(task!==reverse||v.seeking)return;
       clearTimeout(task.timer);
+      cancelAnimationFrame(task.animation);
       if(task.target<=0)return stopReverse();
+      if(task.fps*v.playbackRate>=60){
+        task.animation=requestAnimationFrame(present);
+        return;
+      }
       task.timer=setTimeout(step,Math.max(0,task.due-performance.now()));
+    }
+    function present(now){
+      if(task!==reverse)return;
+      if(now+4<task.due)task.animation=requestAnimationFrame(present);
+      else step();
     }
     function step(){
       if(task!==reverse)return;
@@ -1692,8 +1723,9 @@
       }
       if(task.target<=0||!v.currentTime)return stopReverse();
       const previous=task.target;
-      task.target=reverseTarget(previous,v.playbackRate);
-      task.due=Math.max(task.due+reverseInterval,now+reverseInterval/2);
+      const fps=Math.min(60,task.fps*v.playbackRate);
+      task.target=reverseTarget(previous,v.playbackRate,fps);
+      task.due=Math.max(task.due+1000/fps,now+500/fps);
       // Avoid landing on rounded frame boundaries (e.g. 33 vs 33.333 ms).
       try{v.currentTime=task.target?task.target+0.001:0;}catch{stopReverse();return;}
       if(chapters.length&&indexAt(previous)!==indexAt(task.target))updateChapterUI(task.target);
@@ -2311,7 +2343,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.19.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.20.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2516,7 +2548,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.19.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.20.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
