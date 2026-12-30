@@ -24,6 +24,27 @@ test('reverse playback preserves speed up to 60 steps per second and stops at ze
   assert.equal(reverseTarget(0.01,1,60),0);
 });
 
+test('horizontal chapter cards fill bare timestamps by time, preserving named chapters',()=>{
+  const {pageChapters,parse}=require('./youtube-auto-chapters.user.js');
+  const card=(time,title,videoId='a')=>({macroMarkersListItemRenderer:{
+    timeDescription:{simpleText:time},title:{runs:[{text:title}]},onTap:{watchEndpoint:{videoId}}
+  }});
+  const cards=[card('1:02','Сундук'),card('0:00','Авто'),card('0:20','Банк данных'),card('0:20','Чужая глава','b')];
+  const data={currentVideoEndpoint:{watchEndpoint:{videoId:'a'}},engagementPanels:[
+    {engagementPanelSectionListRenderer:{content:{structuredDescriptionContentRenderer:{
+      items:[{horizontalCardListRenderer:{cards}}]
+    }}}}
+  ]};
+  const html='var ytInitialData = '+JSON.stringify(data)+';';
+  const player=shortDescription=>'var ytInitialPlayerResponse = '+JSON.stringify({videoDetails:{videoId:'a',shortDescription}})+';';
+  assert.deepEqual(pageChapters(html+player('0:00 Пролог\n0:20\n1:02'),'a').map(c=>c.title),['Пролог','Банк данных','Сундук']);
+  assert.deepEqual(pageChapters(html,'a').map(c=>c.title),['Авто','Банк данных','Сундук']);
+  assert.deepEqual(pageChapters(html+player('0:00 Пролог\n0:21\n1:02'),'a').map(c=>c.title),['Пролог','Фрагмент 0:21','Сундук']);
+  assert.deepEqual(parse('00:00\nПролог\n0:20\nБанк данных').map(c=>c.title),['Пролог','Банк данных']);
+  assert.deepEqual(parse('0:00\n0:00 Пролог\n0:20 Сундук').map(c=>c.title),['Пролог','Сундук']);
+  assert.deepEqual(guideCatalog({chapters:parse('0:00 Пролог\n0:20')},parse('0:00 Авто\n0:20 Сундук')).map(c=>c.title),['Пролог','Сундук']);
+});
+
 test('playlist indexing reads escaped mobile descriptions only for the requested video',()=>{
   const {pageChapters}=require('./youtube-auto-chapters.user.js');
   const content="00:00 Начало\n00:19 Кобо\n04:01 Jedi's Path";
