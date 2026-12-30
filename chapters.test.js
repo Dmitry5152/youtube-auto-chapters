@@ -216,7 +216,29 @@ test('caption OCR uses the item number and respects playlist terminology', () =>
   assert.equal(read('Treasure #3 - (Jedha Scroll) - Turn left'),'Сокровище №3 (Jedha Scroll)');
   assert.equal(read('Treasure #12',guideProfile({types:'Клад = Treasure'})),'Клад №12');
   assert.equal(read('Сундук № 4'),'Сундук №4');
+  assert.equal(read('14/15 СУНДУК 3/4'),'Сундук 3/4');
+  assert.equal(read('14 / 15\nСУНДУК 3 / 4'),'Сундук 3/4');
+  assert.equal(read('14/15'),'');
+  assert.equal(read('CHEST 3/4',guideProfile({types:'Ящик = Chest'})),'Ящик 3/4');
+  assert.deepEqual(itemTypes(read('СУНДУК 3/4'),jedi),['Сундук']);
   assert.deepEqual(itemTypes(read('Chest #1'),jedi),['Сундук']);
+});
+
+test('a changing red numerator next to green text creates a chapter',()=>{
+  const {colorCounter,sameCounter}=require('./youtube-auto-chapters.user.js');
+  function sample(change,caption=true){
+    const data=new Uint8ClampedArray(480*108*4);
+    for(let y=4;y<30;y++)for(let x=5;x<100;x++){
+      if(x%16<7||change&&x>=24&&x<31&&y>12)data[(480*y+x)*4]=240;
+    }
+    if(caption)for(let y=4;y<22;y++)for(let x=108;x<210;x++){
+      if(x%9<5)data[(480*y+x)*4+1]=200;
+    }
+    return colorCounter(data);
+  }
+  assert.equal(sample(false,false),null);
+  assert.ok(sameCounter(sample(false),sample(false)));
+  assert.ok(!sameCounter(sample(false),sample(true)));
 });
 
 test('one frame can name two collectibles with a shared completion mark', () => {

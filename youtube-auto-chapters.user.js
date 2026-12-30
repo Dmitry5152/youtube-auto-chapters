@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.20.0
+// @version      1.21.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -598,8 +598,56 @@
     }
     return blue>2700&&hash>90&&white>65&&white<1400?mask:null;
   }
+  // Sample the top-left half-width strip on a 960 x 540 reference grid.
+  // Find adjacent red and green runs without assuming a fixed digit width.
+  function colorCounter(data){
+    const red=new Uint8Array(480*108),green=new Uint8Array(red.length);
+    for(let i=0;i<red.length;i++){
+      const r=data[4*i],g=data[4*i+1],b=data[4*i+2];
+      if(r>140&&r-Math.max(g,b)>65)red[i]=1;
+      if(g>105&&g-Math.max(r,b)>60)green[i]=1;
+    }
+    function run(mask,start,end,limit){
+      let left=-1,right=-1,top=108,bottom=-1,count=0;
+      for(let x=start;x<end;x++){
+        if(right>=0&&x-right>limit)break;
+        let n=0;
+        for(let y=0;y<108;y++)n+=mask[y*480+x];
+        if(n<3)continue;
+        for(let y=0;y<108;y++)if(mask[y*480+x]){
+          top=Math.min(y,top);bottom=Math.max(y,bottom);
+        }
+        if(left<0)left=x;
+        right=x;count+=n;
+      }
+      const w=right-left+1,h=bottom-top+1,density=count/(w*h);
+      if(w<30||h<8||w<1.6*h||density<.12||density>.87)return null;
+      return {left,right,top,bottom,w,h};
+    }
+    const num=run(red,0,240,10);
+    if(!num||num.left>90||num.top>65)return null;
+    const text=run(green,num.right+1,480,12);
+    if(!text||text.left-num.right>48||Math.abs(text.top-num.top)>num.h*.65)return null;
+    return {red,num,text};
+  }
   function sameCounter(a,b){
     if(!a||!b)return false;
+    if(a.red||b.red){
+      if(!a.red||!b.red)return false;
+      // Ignore the fixed denominator. Compare small blocks so a single
+      // changing digit remains visible even in a three-digit counter.
+      const {left,top,w,h}=a.num;
+      if(Math.abs(b.num.left-left)>2||Math.abs(b.num.w-w)>3)return false;
+      const block=Math.max(6,Math.round(h*.6));
+      for(let x=left;x<left+w*.55;x+=block){
+        let delta=0;
+        for(let y=top;y<top+h;y++)for(let j=x;j<x+block;j++){
+          const i=y*480+j;delta+=a.red[i]^b.red[i];
+        }
+        if(delta>block*h*.075)return false;
+      }
+      return true;
+    }
     let delta=0,total=0;
     for(let i=0;i<a.length;i++){
       if(i%120<48)continue;
@@ -653,6 +701,14 @@
     for(const line of lines){
       // Parentheses describe the collectible. The next one may follow on the same line.
       const clean=line.replace(/\s+/g,' ');
+      const fraction=clean.match(/^(?:\d+\s*\/\s*\d+\s*)?([\p{L}][\p{L}'’ -]{1,48}?)\s*[№#]?(\d{1,3})\s*\/\s*(\d{1,3})$/u);
+      if(fraction&&+fraction[2]>0&&+fraction[2]<=+fraction[3]){
+        const label=rules.get(normal(fraction[1]))||(selected&&result.confidence>=60?fraction[1].trim():'');
+        if(label){
+          items.set(label+' №'+fraction[2],label+' '+fraction[2]+'/'+fraction[3]);
+          continue;
+        }
+      }
       for(const m of clean.matchAll(/([\p{L}][\p{L}'’ -]{1,48}?)\s*([#№]|No\.?)?\s*(\d{1,3})(?!\d)(?:\s*[-–—]?\s*\(([^()]{1,100})\))?/giu)){
         const name=m[1].trim().replace(/^(?:and|и)\s+/iu,'');
         const label=rules.get(normal(name))||(/^(?:and|и)$/iu.test(name)&&m[2]?previous:'');
@@ -723,6 +779,21 @@
       }finally{api.Clear();}
     };
   }
+  function greenCrop(source,text){
+    const left=text.left-2,top=Math.max(0,text.top-2);
+    const w=text.w+4,h=text.h+2+text.top-top;
+    const c=document.createElement('canvas'),g=c.getContext('2d',{willReadFrequently:true});
+    const scale=76/h;
+    c.width=Math.round(w*scale)+40;c.height=116;
+    g.drawImage(source,left*source.videoWidth/960,top*source.videoHeight/540,
+      w*source.videoWidth/960,h*source.videoHeight/540,20,20,c.width-40,76);
+    const pixels=g.getImageData(0,0,c.width,c.height),d=pixels.data;
+    for(let i=0;i<d.length;i+=4){
+      const ink=d[i+1]-Math.max(d[i],d[i+2])>60;
+      d[i]=d[i+1]=d[i+2]=ink?0:255;d[i+3]=255;
+    }
+    g.putImageData(pixels,0,0);return c;
+  }
   function captionCrop(source,box,contrast=false){
     const [x,y,w,h]=box,sw=source.videoWidth||source.width,sh=source.videoHeight||source.height;
     const c=document.createElement('canvas'),g=c.getContext('2d',{willReadFrequently:true});
@@ -737,7 +808,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,colorCounter,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -2343,7 +2414,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.20.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.21.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2548,7 +2619,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.20.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.21.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2771,7 +2842,7 @@
     const reset=button('Убрать главы','Вернуться к исходным главам',()=>save(true));
     reset.hidden=!saved.length;
     footer.append(start,reset,cancel,apply);
-    dialog.append(title,make('p','Поиск смены белого номера на синей плашке слева вверху. Плеер встанет на паузу и пройдёт по видео с шагом 2 с. Затем прочитает подписи на кадрах и вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
+    dialog.append(title,make('p','Слева вверху ищем белый номер на синей плашке или красный счётчик с зелёной подписью. Плеер встанет на паузу и пройдёт по видео с шагом 2 с. Затем прочитает подписи на кадрах и вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
     const names=button('Распознать названия','Заполнить строки «Предмет 1» и т. п.',()=>run(true));
     names.hidden=!saved.some(unnamedFrame);
     area.addEventListener('input',()=>{
@@ -2827,7 +2898,7 @@
       const report={time:new Date().toISOString(),mode:checkPairs?'pairs':box?'region':namesOnly?'names':'scan',stage:'frames',updated:0};
       const controller=new AbortController();
       const task={key,controller},origin=v.currentTime,resume=!v.paused;
-      const canvas=make('canvas');canvas.width=120;canvas.height=75;
+      const canvas=make('canvas');canvas.width=480;canvas.height=108;
       const ctx=canvas.getContext('2d',{willReadFrequently:true});
       const found=[];
       async function waitForPlayer(restore){
@@ -2855,8 +2926,9 @@
         }
         if(restore)return;
         if(!v.paused||Math.abs(v.currentTime-t)>0.6)throw Error('Позиция видео изменилась. Анализ остановлен.');
-        ctx.drawImage(v,0,0,v.videoWidth/8,v.videoHeight*150/1080,0,0,120,75);
-        return counterMask(ctx.getImageData(0,0,120,75).data);
+        ctx.drawImage(v,0,0,v.videoWidth/2,v.videoHeight/5,0,0,480,108);
+        return counterMask(ctx.getImageData(0,0,120,75).data)||
+          colorCounter(ctx.getImageData(0,0,480,108).data);
       }
       function refreshNumbers(list,profile){
         let number=1;
@@ -2869,11 +2941,17 @@
           number+=count;
         }
       }
-      function preview(){
+      function preview(mask){
         const row=make('div'),pic=make('canvas');pic.width=840;pic.height=104;
         const g=pic.getContext('2d');
-        g.drawImage(v,0,0,v.videoWidth*.20,v.videoHeight*150/1080,0,0,120,47);
-        g.drawImage(v,0,v.videoHeight*.82,v.videoWidth,v.videoHeight*.18,125,0,715,73);
+        if(mask.red){
+          const w=mask.text.right+6,h=Math.max(mask.text.bottom,mask.num.bottom)+6;
+          const scale=Math.min(840/w,104/h);
+          g.drawImage(v,0,0,v.videoWidth*w/960,v.videoHeight*h/540,0,0,w*scale,h*scale);
+        }else{
+          g.drawImage(v,0,0,v.videoWidth*.20,v.videoHeight*150/1080,0,0,120,47);
+          g.drawImage(v,0,v.videoHeight*.82,v.videoWidth,v.videoHeight*.18,125,0,715,73);
+        }
         row.append(make('strong'),pic);strip.append(row);return row.firstChild;
       }
       flushPosition();stopQueue();loopTime=null;lastSample=null;scanning=task;
@@ -2889,7 +2967,7 @@
             if(!mask||sameCounter(last,mask))continue;
             if(t+.5>=duration||!sameCounter(mask,await sample(t+.45)))continue;
             let time=t;
-            const label=preview();
+            const label=preview(mask);
             if(t>=2&&sameCounter(mask,await sample(t-1)))time--;
             label.textContent=fmt(time)+' · Глава '+(found.length+1);
             found.push(fmt(time)+' Предмет '+(found.length+1));last=mask;
@@ -2918,11 +2996,16 @@
           status.textContent='Читаю подписи · '+(index+1)+' из '+pending.length;
           const time=c.time+Math.min(1.6,(next-c.time)*.5);
           async function readAt(t){
-            await sample(t);
+            const mask=await sample(t);
             let name='';
             if(box){
               name=captionName(await read(captionCrop(v,box),'6'),profile,true);
             }else{
+              if(mask?.red){
+                const result=await read(greenCrop(v,mask.text),'7');
+                name=captionName(result,profile,true);
+                if(name)return name;
+              }
               name=captionName(await read(captionCrop(v,[0,.82,1,.18],true),'6'),profile);
               if(!name||!known.has(name.split(' №')[0])){
                 name=captionName(await read(captionCrop(v,[0,.84,.85,.16],true),'6'),profile)||name;
