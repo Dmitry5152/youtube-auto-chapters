@@ -18,10 +18,24 @@ test('reverse playback preserves speed up to 60 steps per second and stops at ze
   const {reverseTarget}=require('./youtube-auto-chapters.user.js');
   for(const fps of [24,30,50,60])for(const rate of [0.5,1,2]){
     let t=6;
-    for(let i=0;i<fps;i++)t=reverseTarget(t,rate,fps);
+    for(let i=0;i<fps;i++)t=reverseTarget(t,rate,fps,1000/fps).target;
     assert.ok(Math.abs(t-(6-rate))<1e-10);
   }
-  assert.equal(reverseTarget(0.01,1,60),0);
+  assert.equal(reverseTarget(0.01,1,60,17).target,0);
+});
+
+test('slow reverse seeks keep real-time speed without jumping after buffering',()=>{
+  const {reverseTarget}=require('./youtube-auto-chapters.user.js');
+  for(const rate of [.5,1,2]){
+    let time=10,clock=0;
+    for(let now=80;now<=2000;now+=80){
+      const step=reverseTarget(time,rate,60,now-clock);
+      clock+=step.advance;
+      time=step.target;
+    }
+    assert.ok(Math.abs(time-(10-2*rate))<1e-9);
+  }
+  assert.deepEqual(reverseTarget(10,1,60,4000),{target:9.5,advance:500});
 });
 
 test('horizontal chapter cards fill bare timestamps by time, preserving named chapters',()=>{
