@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.21.2
+// @version      1.22.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -893,6 +893,8 @@
     #yac-reverse b{font:700 10px/1 Arial,sans-serif;letter-spacing:-1px}
     #yac-reverse:hover,#yac-reverse:focus-visible{outline:2px solid white}
     #yac-reverse[aria-pressed=true]{background:#fff;color:#161922}
+    #yac-reverse-rate{align-self:center;vertical-align:middle;flex:none;height:32px;padding:0 4px;background:#161922;color:#fff;border:1px solid #ffffff80;border-radius:12px;font:600 12px Roboto,Arial,sans-serif;cursor:pointer}
+    #yac-reverse-rate[hidden]{display:none!important}
     @media(max-width:1050px){#yac-reverse span{display:none}}
     #yac-chapter-control:hover,#yac-chapter-control[aria-expanded=true]{background:rgba(0,0,0,.82)}
     #yac-chapter-control:focus-visible{outline:2px solid white;outline-offset:1px}
@@ -1733,7 +1735,18 @@
   }
   // Advance by elapsed frame intervals, keeping fractional timing error
   // for the next seek. Discard excess delay after a long buffering stall.
-  let reverse=null,reverseButton=null;
+  let reverse=null,reverseButton=null,reverseSelect=null;
+  const reverseRates=[0.25,0.5,0.75,1,1.25,1.5,2,3,4];
+  function reverseRate(v){
+    return Number(reverseSelect?.value)||v.playbackRate||1;
+  }
+  function changeReverseRate(){
+    if(reverse){
+      reverse.clock=performance.now();
+      reverse.ready();
+    }
+    paintReverse();
+  }
   function reverseFps(gaps){
     // Missing presentation callbacks can double a gap. Use the shortest
     // observed interval between distinct frames, allowing for ms rounding.
@@ -1748,7 +1761,9 @@
   function paintReverse(){
     if(!reverseButton)return;
     const label=reverse?'Остановить обратный ход':'Смотреть в обратную сторону без звука';
-    reverseButton.title=label+' (Shift + R)';
+    reverseButton.title=label+' (Shift + R)'+(reverse?' · Колесо мыши меняет скорость':'');
+    reverseSelect.hidden=!reverse;
+    reverseSelect.options[0].textContent=reverse?'Авто '+reverse.v.playbackRate+'×':'Авто';
     reverseButton.setAttribute('aria-label',label);
     reverseButton.setAttribute('aria-pressed',String(!!reverse));
     reverseButton.firstChild.textContent=reverse?'Ⅱ':'◀◀';
@@ -1778,13 +1793,13 @@
     const rates=new Set(formats.filter(f=>f.width===v.videoWidth&&f.height===v.videoHeight&&f.fps>0).map(f=>f.fps));
     const fps=rates.size===1?Math.min(60,...rates):60;
     const task={v,key:id,target:v.currentTime,clock:performance.now(),ready,fps};
-    const due=()=>task.clock+1000/Math.min(60,task.fps*v.playbackRate);
+    const due=()=>task.clock+1000/Math.min(60,task.fps*reverseRate(v));
     reverse=task;v.pause();paintReverse();refreshTools();
-    if(rates.size!==1&&v.requestVideoFrameCallback&&v.playbackRate===1){
+    if(rates.size!==1&&v.requestVideoFrameCallback&&reverseRate(v)===1){
       let last;
       const gaps=[];
       task.probe=v.requestVideoFrameCallback(function sample(_,frame){
-        if(task!==reverse||v.playbackRate!==1)return;
+        if(task!==reverse||reverseRate(v)!==1)return;
         if(last!=null)gaps.push(last-frame.mediaTime);
         last=frame.mediaTime;
         if(gaps.length<12)task.probe=v.requestVideoFrameCallback(sample);
@@ -1796,15 +1811,21 @@
       clearTimeout(task.timer);
       cancelAnimationFrame(task.animation);
       if(task.target<=0)return stopReverse();
-      if(task.fps*v.playbackRate>=60){
+      // When decoding has already consumed the frame budget, don't wait
+      // for yet another display refresh before requesting the next frame.
+      if(performance.now()>=due()&&v.readyState>=2){
+        step();
+        return;
+      }
+      if(task.fps*reverseRate(v)>=60){
         task.animation=requestAnimationFrame(present);
         return;
       }
       task.timer=setTimeout(step,Math.max(0,due()-performance.now()));
     }
-    function present(now){
+    function present(){
       if(task!==reverse)return;
-      if(now+4<due())task.animation=requestAnimationFrame(present);
+      if(performance.now()+6<due())task.animation=requestAnimationFrame(present);
       else step();
     }
     function step(){
@@ -1818,8 +1839,8 @@
       }
       if(task.target<=0||!v.currentTime)return stopReverse();
       const previous=task.target;
-      const fps=Math.min(60,task.fps*v.playbackRate);
-      const {target,advance}=reverseTarget(previous,v.playbackRate,fps,now-task.clock);
+      const rate=reverseRate(v),fps=Math.min(60,task.fps*rate);
+      const {target,advance}=reverseTarget(previous,rate,fps,now-task.clock);
       task.target=target;
       task.clock=Math.max(task.clock,now-500)+advance;
       // Avoid landing on rounded frame boundaries (e.g. 33 vs 33.333 ms).
@@ -1829,19 +1850,36 @@
       task.timer=setTimeout(step,120);
     }
     v.addEventListener('seeked',ready);
+    task.clock=performance.now();
     ready();
   }
   function syncReverse(v,anchor){
     if(!anchor?.isConnected||!reverseAvailable(v)){
-      stopReverse();reverseButton?.remove();return;
+      stopReverse();reverseButton?.remove();reverseSelect?.remove();return;
     }
     if(!reverseButton){
       reverseButton=button('','',e=>{e.stopPropagation();toggleReverse();e.currentTarget.blur();});
       reverseButton.id='yac-reverse';
       reverseButton.append(document.createElement('b'),document.createElement('span'));
+      reverseSelect=document.createElement('select');
+      reverseSelect.id='yac-reverse-rate';
+      reverseSelect.title='Скорость назад · Авто следует скорости YouTube';
+      reverseSelect.setAttribute('aria-label','Скорость обратного хода');
+      reverseSelect.add(new Option('Авто',''));
+      for(const rate of reverseRates)reverseSelect.add(new Option(rate+'×',String(rate)));
+      reverseSelect.addEventListener('change',()=>{changeReverseRate();reverseSelect.blur();});
+      reverseSelect.addEventListener('click',e=>e.stopPropagation());
+      reverseButton.addEventListener('wheel',e=>{
+        if(!reverse||!e.deltaY||e.ctrlKey||e.metaKey)return;
+        e.preventDefault();e.stopPropagation();
+        const rate=reverseRate(reverse.v);
+        const next=e.deltaY<0?reverseRates.find(n=>n>rate):reverseRates.findLast(n=>n<rate);
+        if(next){reverseSelect.value=String(next);changeReverseRate();}
+      },{passive:false});
       paintReverse();
     }
     if(anchor.nextElementSibling!==reverseButton)anchor.after(reverseButton);
+    if(reverseButton.nextElementSibling!==reverseSelect)reverseButton.after(reverseSelect);
   }
   window.addEventListener('keydown',e=>{
     if(e.ctrlKey||e.altKey||e.metaKey||!e.shiftKey||e.code!=='KeyR'||!getId()||
@@ -1886,6 +1924,7 @@
   }
   function playbackEvent(e){
     if(reverse){
+      if(e.type==='ratechange'&&!reverseSelect?.value)changeReverseRate();
       if(e.type==='play'||e.type==='emptied'||ad()||Math.abs(e.currentTarget.currentTime-reverse.target)>.15)stopReverse();
       else return;
     }
@@ -2503,7 +2542,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.21.2]',message,details);
+    console.info('[YouTube Auto Chapters 1.22.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2642,7 +2681,7 @@
     if(host&&(!panel?.isConnected||panel.parentElement!==host))buildPanel(host);
     if(panel)panel.hidden=false;
   }
-  function clear(){stopReverse();reverseButton?.remove();removeWholeButton();nativeLayoutEligible=false;saveMarks();trackVideo(null);lastSeekRequest=null;skipCollected=false;queueSelection=null;queueTime=null;queuePending=null;queueMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
+  function clear(){stopReverse();reverseButton?.remove();reverseSelect?.remove();removeWholeButton();nativeLayoutEligible=false;saveMarks();trackVideo(null);lastSeekRequest=null;skipCollected=false;queueSelection=null;queueTime=null;queuePending=null;queueMessage='';loopTime=null;loopPendingUntil=0;removeChapterUI();detachBar();removeFallbackPanel();chapters=[];signature='';}
   function nativeChapters(){return (player?.querySelectorAll('.ytp-chapters-container .ytp-chapter-hover-container').length||0)>1;}
   function nativeChapterControl(){
     const el=player?.querySelector('.ytp-chapter-title');
@@ -2708,7 +2747,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.21.2',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.22.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -3162,7 +3201,7 @@
     installStyle();const nextId=getId();if(nextId!==id){clear();id=nextId;player=null;}if(!id)return;loadMarks(id);
     const p=document.getElementById('movie_player');if(!p){removeWholeButton();return;}if(p!==player){clear();player=p;}
     if(wholeButton&&!canMarkWhole(getVideo()))removeWholeButton();
-    const v=getVideo();if(!v||ad()){stopReverse();reverseButton?.remove();nativeLayoutEligible=false;if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;hideHover();return;}
+    const v=getVideo();if(!v||ad()){stopReverse();reverseButton?.remove();reverseSelect?.remove();nativeLayoutEligible=false;if(panel)panel.hidden=true;lastSample=null;lastSeekRequest=null;if(ad())hadAd=true;player?.classList.remove('yac-replace-native','yac-native-boundaries-match','yac-own-boundaries');document.querySelector('ytd-watch-flexy')?.classList.remove('yac-own-chapters');if(chapterControl)chapterControl.hidden=true;if(sidePanel)setSideOpen(false);if(markers)markers.hidden=true;hideHover();return;}
     const duration=v.duration;if(!Number.isFinite(duration)||duration<=0)return;
     if(!validPositionVideo(v))return;
     const restoring=processReloadResume(v);

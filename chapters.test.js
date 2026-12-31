@@ -26,7 +26,7 @@ test('reverse playback preserves speed up to 60 steps per second and stops at ze
 
 test('slow reverse seeks keep real-time speed without jumping after buffering',()=>{
   const {reverseTarget}=require('./youtube-auto-chapters.user.js');
-  for(const rate of [.5,1,2]){
+  for(const rate of [.25,.5,.75,1,1.25,1.5,2,3,4]){
     let time=10,clock=0;
     for(let now=80;now<=2000;now+=80){
       const step=reverseTarget(time,rate,60,now-clock);
