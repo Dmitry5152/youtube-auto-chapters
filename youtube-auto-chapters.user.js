@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.22.0
+// @version      1.23.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -652,8 +652,78 @@
     if(!text||text.left-num.right>48||Math.abs(text.top-num.top)>num.h*.65)return null;
     return {red,num,text};
   }
+  // Prefer a distinct foreground colour inside the selection over the
+  // background continuing through its edges.
+  function sampleInk(data,w,h){
+    const bins=new Map();
+    for(let i=0;i<w*h;i++){
+      const r=data[4*i],g=data[4*i+1],b=data[4*i+2];
+      const k=(r>>5)*64+(g>>5)*8+(b>>5);
+      let bin=bins.get(k);
+      if(!bin){bin={n:0,edge:0,r:0,g:0,b:0};bins.set(k,bin);}
+      const x=i%w,y=Math.floor(i/w);
+      if(x<w*.05||x>=w*.95||y<h*.08||y>=h*.92)bin.edge++;
+      bin.n++;bin.r+=r;bin.g+=g;bin.b+=b;
+    }
+    let best=0,ink=null;
+    for(const bin of bins.values()){
+      const rgb=[bin.r/bin.n,bin.g/bin.n,bin.b/bin.n];
+      const contrast=Math.max(...rgb)-Math.min(...rgb);
+      const score=(bin.n-3*bin.edge)*(1+contrast/55);
+      if(score>best){best=score;ink=rgb;}
+    }
+    return ink;
+  }
+  function sampleMask(data,ink,w,h){
+    if(!ink)return null;
+    const pixels=new Uint8Array(w*h);
+    let count=0;
+    const limit=Math.max(...ink)-Math.min(...ink)>75?105:65;
+    for(let i=0;i<pixels.length;i++){
+      const r=data[i*4]-ink[0],g=data[i*4+1]-ink[1],b=data[i*4+2]-ink[2];
+      if(r*r+g*g+b*b<limit*limit){pixels[i]=1;count++;}
+    }
+    return count>w*h*.015&&count<w*h*.75?{pixels,count,w,h}:null;
+  }
+  function similarSample(ref,mask){
+    if(!mask||mask.count<ref.count*.42||mask.count>ref.count*1.9)return false;
+    // A centred label may move sideways when its number gains a digit.
+    for(let dx=0;dx<=ref.w*.12;dx+=2){
+      for(const offset of dx?[dx,-dx]:[0]){
+        let overlap=0;
+        for(let i=0;i<ref.pixels.length;i++){
+          if(ref.pixels[i]&&mask.pixels[i+offset]&&i%ref.w+offset>=0&&i%ref.w+offset<ref.w)overlap++;
+        }
+        if(overlap*2>=(ref.count+mask.count)*.55)return true;
+      }
+    }
+    return false;
+  }
+  function sampleImage(mask){
+    const c=document.createElement('canvas'),g=c.getContext('2d');
+    c.width=mask.w+32;c.height=mask.h+32;
+    g.fillStyle='white';g.fillRect(0,0,c.width,c.height);
+    const image=g.createImageData(mask.w,mask.h);
+    image.data.fill(255);
+    mask.pixels.forEach((on,i)=>{if(on)image.data.fill(0,i*4,i*4+3);});
+    g.putImageData(image,16,16);
+    return c;
+  }
   function sameCounter(a,b){
     if(!a||!b)return false;
+    if(a.pixels||b.pixels){
+      if(!a.pixels||!b.pixels)return false;
+      // Even one narrow stroke can turn a 5 into a 6. Ignore isolated
+      // compression noise at the edges, count changes inside the strokes.
+      let changed=0;
+      const w=a.w;
+      for(let i=w+1;i<a.pixels.length-w-1;i++){
+        if(a.pixels[i]===b.pixels[i])continue;
+        const empty=a.pixels[i]?b.pixels:a.pixels;
+        if(!empty[i-1]&&!empty[i+1]&&!empty[i-w]&&!empty[i+w])changed++;
+      }
+      return changed<Math.max(14,(a.count+b.count)*.004);
+    }
     if(a.red||b.red){
       if(!a.red||!b.red)return false;
       // Ignore the fixed denominator. Compare small blocks so a single
@@ -830,7 +900,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,counterMask,colorCounter,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -2542,7 +2612,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.22.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.23.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2747,7 +2817,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.22.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.23.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2970,17 +3040,24 @@
     const reset=button('Убрать главы','Вернуться к исходным главам',()=>save(true));
     reset.hidden=!saved.length;
     footer.append(start,reset,cancel,apply);
-    dialog.append(title,make('p','Слева вверху ищем белый номер на синей плашке или красный счётчик с зелёной подписью. Плеер встанет на паузу и пройдёт по видео с шагом 2 с. Затем прочитает подписи на кадрах и вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
+    dialog.append(title,make('p','Выберите «По образцу», чтобы обвести надпись на текущем кадре. «Начать анализ» ищет белый номер на синем фоне или красный счётчик с зелёной подписью слева вверху с шагом 2 с. Плеер встанет на паузу. Затем прочитает подписи на кадрах и вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
     const names=button('Распознать названия','Заполнить строки «Предмет 1» и т. п.',()=>run(true));
     names.hidden=!saved.some(unnamedFrame);
     area.addEventListener('input',()=>{
       try{names.hidden=!frameList(area.value,duration).some(unnamedFrame);}catch{names.hidden=true;}
     });
-    const picker=make('section'),hint=make('p','Выделите мышью подпись на кадре. Выбранная область будет использована для оставшихся названий.');
+    const picker=make('section'),hint=make('p');
     const surface=make('canvas'),source=make('canvas'),paint=surface.getContext('2d');
     surface.style.cssText='cursor:crosshair;touch-action:none';
-    let region=null,anchor=null;
-    const retry=button('Прочитать выделенное','Повторить поиск в выбранной области',()=>run(true,region));
+    let region=null,anchor=null,byExample=false;
+    const example=button('По образцу','Выбрать надпись на текущем кадре',()=>{
+      if(scanning||!alive()||v.seeking||v.readyState<2){status.textContent='Дождитесь загрузки кадра.';return;}
+      offerRegion(true);
+      status.textContent='Образец с кадра '+fmt(v.currentTime)+' · Шаг поиска 1 с';
+      surface.scrollIntoView({block:'center'});
+    });
+    footer.insertBefore(example,start);
+    const retry=button('Прочитать выделенное','',()=>byExample?run(false,null,false,region):run(true,region));
     picker.hidden=true;picker.append(hint,surface,retry);area.after(picker);
     function point(e){
       const r=surface.getBoundingClientRect();
@@ -3003,9 +3080,12 @@
       retry.disabled=!region||region[2]<.025||region[3]<.015;
     };
     surface.onpointercancel=()=>{anchor=null;region=null;retry.disabled=true;};
-    function offerRegion(){
+    function offerRegion(template=false){
+      byExample=template;
+      retry.textContent=template?'Найти главы по образцу':'Прочитать выделенное';
+      hint.textContent=template?'Обведите надпись вместе с номером. Оставьте немного места для следующих цифр. Будем искать похожий текст в этой части кадра.':'Выделите мышью подпись на кадре. Выбранная область будет использована для оставшихся названий.';
       region=anchor=null;retry.disabled=true;
-      surface.width=source.width=960;surface.height=source.height=Math.round(960*v.videoHeight/v.videoWidth);
+      surface.width=source.width=Math.min(1920,v.videoWidth);surface.height=source.height=Math.round(source.width*v.videoHeight/v.videoWidth);
       source.getContext('2d').drawImage(v,0,0,source.width,source.height);
       paint.drawImage(source,0,0);picker.hidden=false;
     }
@@ -3018,17 +3098,24 @@
     for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
     (document.fullscreenElement||document.body).append(dialog);dialog.showModal();
 
-    async function run(namesOnly=false,box=null,checkPairs=false){
+    async function run(namesOnly=false,box=null,checkPairs=false,template=null){
       if(scanning)return;
       if(!alive()||v.seeking||player.classList.contains('ytp-live')||playerResponse()?.videoDetails?.isLive){
         status.textContent='Дождитесь загрузки обычного видео без рекламы.';return;
       }
-      const report={time:new Date().toISOString(),mode:checkPairs?'pairs':box?'region':namesOnly?'names':'scan',stage:'frames',updated:0};
+      const report={time:new Date().toISOString(),mode:template?'template':checkPairs?'pairs':box?'region':namesOnly?'names':'scan',stage:'frames',updated:0};
       const controller=new AbortController();
       const task={key,controller},origin=v.currentTime,resume=!v.paused;
       const canvas=make('canvas');canvas.width=480;canvas.height=108;
       const ctx=canvas.getContext('2d',{willReadFrequently:true});
       const found=[];
+      let ink,reference;
+      const sampleTimes=new Map();
+      function cropPixels(frame){
+        const [x,y,w,h]=template,sw=frame.videoWidth||frame.width,sh=frame.videoHeight||frame.height;
+        ctx.drawImage(frame,x*sw,y*sh,w*sw,h*sh,0,0,canvas.width,canvas.height);
+        return ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      }
       async function waitForPlayer(restore){
         const until=Date.now()+2000;
         for(;;){
@@ -3054,6 +3141,10 @@
         }
         if(restore)return;
         if(!v.paused||Math.abs(v.currentTime-t)>0.6)throw Error('Позиция видео изменилась. Анализ остановлен.');
+        if(template){
+          const mask=sampleMask(cropPixels(v),ink,canvas.width,canvas.height);
+          return similarSample(reference,mask)?mask:null;
+        }
         ctx.drawImage(v,0,0,v.videoWidth/2,v.videoHeight/5,0,0,480,108);
         return counterMask(ctx.getImageData(0,0,120,75).data)||
           colorCounter(ctx.getImageData(0,0,480,108).data);
@@ -3072,7 +3163,10 @@
       function preview(mask){
         const row=make('div'),pic=make('canvas');pic.width=840;pic.height=104;
         const g=pic.getContext('2d');
-        if(mask.red){
+        if(template){
+          const scale=Math.min(840/canvas.width,104/canvas.height);
+          g.drawImage(canvas,0,0,canvas.width*scale,canvas.height*scale);
+        }else if(mask.red){
           const w=mask.text.right+6,h=Math.max(mask.text.bottom,mask.num.bottom)+6;
           const scale=Math.min(840/w,104/h);
           g.drawImage(v,0,0,v.videoWidth*w/960,v.videoHeight*h/540,0,0,w*scale,h*scale);
@@ -3085,23 +3179,39 @@
       flushPosition();stopQueue();loopTime=null;lastSample=null;scanning=task;
       v.pause();start.disabled=apply.disabled=reset.disabled=area.disabled=true;
       cancel.textContent='Остановить';if(!namesOnly)strip.replaceChildren();
-      pairs.disabled=names.disabled=true;picker.hidden=true;
+      example.disabled=pairs.disabled=names.disabled=true;picker.hidden=true;
       try{
+        if(template){
+          canvas.height=96;
+          canvas.width=Math.max(32,Math.min(1280,Math.round(96*template[2]*source.width/(template[3]*source.height))));
+          const data=cropPixels(source);
+          ink=sampleInk(data,canvas.width,canvas.height);
+          reference=sampleMask(data,ink,canvas.width,canvas.height);
+          if(!reference){
+            picker.hidden=false;
+            status.textContent='Не удалось отделить буквы от фона. Выделите текст с небольшим отступом.';
+            return;
+          }
+        }
         if(!namesOnly){
           let last=null;
-          for(let t=0;t<duration-.2;t+=2){
+          const interval=template?1:2;
+          for(let t=0;t<duration-.2;t+=interval){
             status.textContent=fmt(t)+' / '+fmt(duration)+' · Найдено: '+found.length;
             const mask=await sample(t);
             if(!mask||sameCounter(last,mask))continue;
-            if(t+.5>=duration||!sameCounter(mask,await sample(t+.45)))continue;
+            const confirmAt=t+(template ? .25 : .45);
+            if(confirmAt>=duration||!sameCounter(mask,await sample(confirmAt)))continue;
             let time=t;
             const label=preview(mask);
-            if(t>=2&&sameCounter(mask,await sample(t-1)))time--;
+            if(template)sampleTimes.set(time,confirmAt);
+            else if(t>=2&&sameCounter(mask,await sample(t-1)))time--;
             label.textContent=fmt(time)+' · Глава '+(found.length+1);
             found.push(fmt(time)+' Предмет '+(found.length+1));last=mask;
           }
           if(found.length<2){
-            status.textContent='Недостаточно смен номера. Можно ввести главы вручную.';return;
+            if(template)picker.hidden=false;
+            status.textContent=template?'Найдено меньше двух разных подписей. Выделите надпись вместе с номером ещё раз.':'Недостаточно смен номера. Попробуйте «По образцу» на кадре с подписью.';return;
           }
           area.value=found.join('\n');
         }
@@ -3122,11 +3232,15 @@
           report.at=c.time;
           const next=list[list.indexOf(c)+1]?.time??duration;
           status.textContent='Читаю подписи · '+(index+1)+' из '+pending.length;
-          const time=c.time+Math.min(1.6,(next-c.time)*.5);
+          const time=sampleTimes.get(c.time)??(c.time+Math.min(1.6,(next-c.time)*.5));
           async function readAt(t){
             const mask=await sample(t);
             let name='';
-            if(box){
+            if(template){
+              if(!mask)return '';
+              const result=await read(sampleImage(mask),'7');
+              return captionName(result,profile,true)||captionName(await read(captionCrop(v,template),'7'),profile,true);
+            }else if(box){
               name=captionName(await read(captionCrop(v,box),'6'),profile,true);
             }else{
               if(mask?.red){
@@ -3147,7 +3261,7 @@
           }
           let name=await readAt(time);
           // Some guides show the number before the caption appears.
-          if(!name&&!box&&next-c.time>5)name=await readAt(c.time+Math.min(7,(next-c.time)*.7));
+          if(!name&&!box&&!template&&next-c.time>5)name=await readAt(c.time+Math.min(7,(next-c.time)*.7));
           if(checkPairs&&!unnamedFrame(c)){
             if(!extendsCaption(c.title,name))continue;
           }
@@ -3187,7 +3301,7 @@
         try{sessionStorage.setItem('yac:lastOCR:'+key,JSON.stringify(report));}catch{}
         controller.abort();
         try{if(alive()&&v.currentTime!==origin)await sample(origin,true);}catch{status.textContent+=' Не удалось восстановить позицию.';}
-        scanning=null;lastSample=null;pairs.disabled=names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;
+        scanning=null;lastSample=null;example.disabled=pairs.disabled=names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;
         cancel.textContent='Закрыть';
         if(!picker.hidden)surface.scrollIntoView({block:'center'});
         if(alive()&&resume)v.play().catch(()=>{});

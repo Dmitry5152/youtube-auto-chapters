@@ -259,6 +259,26 @@ test('caption OCR uses the item number and respects playlist terminology', () =>
   assert.deepEqual(itemTypes(read('Chest #1'),jedi),['Сундук']);
 });
 
+test('a selected overlay matches new numbers, rejects scenery and ignores edge noise',()=>{
+  const {sampleInk,sampleMask,similarSample,sameCounter}=require('./youtube-auto-chapters.user.js');
+  const w=160,h=40;
+  function pixels(background,extra){
+    const data=new Uint8ClampedArray(w*h*4).fill(background);
+    for(let y=8;y<32;y++)for(let x=10;x<145;x++){
+      if(x%16<6||extra&&x>129&&x<143&&y<16)data.set([0,217,5],4*(y*w+x));
+    }
+    return data;
+  }
+  const first=pixels(245,false),ink=sampleInk(first,w,h);
+  const ref=sampleMask(first,ink,w,h),second=sampleMask(pixels(38,true),ink,w,h);
+  const noise=pixels(38,false);
+  noise.set([0,210,5],0);
+  assert.ok(similarSample(ref,second));
+  assert.ok(!sameCounter(ref,second));
+  assert.ok(sameCounter(ref,sampleMask(noise,ink,w,h)));
+  assert.ok(!similarSample(ref,sampleMask(new Uint8ClampedArray(w*h*4),ink,w,h)));
+});
+
 test('a changing red numerator next to green text creates a chapter',()=>{
   const {colorCounter,sameCounter}=require('./youtube-auto-chapters.user.js');
   function sample(change,caption=true){
