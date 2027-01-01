@@ -212,6 +212,25 @@ test('photo prompts require evidence for every item and support non-translation 
   assert.ok(!translationRequest('videos','abc Video',{task:'short'}).includes('[ГОТОВО]'));
 });
 
+test('OCR queue accepts crops during a seek and releases room after the oldest job',async()=>{
+  const {captionQueue}=require('./youtube-auto-chapters.user.js');
+  const queue=captionQueue(2),events=[];
+  let releaseFirst,releaseSecond;
+  const first=new Promise(resolve=>{releaseFirst=resolve;});
+  const second=new Promise(resolve=>{releaseSecond=resolve;});
+  assert.equal(queue.add(async()=>{events.push(1);await first;}),undefined);
+  const wait=queue.add(async()=>{events.push(2);await second;});
+  await Promise.resolve();
+  assert.equal(queue.size,2);
+  assert.deepEqual(events,[1]);
+  releaseFirst();await wait;
+  assert.equal(queue.size,1);
+  queue.add(()=>events.push(3));
+  releaseSecond();await queue.finish();
+  assert.deepEqual(events,[1,2,3]);
+  assert.equal(queue.size,0);
+});
+
 test('template scans retain the first numbered caption and identify missing packages',()=>{
   const {mergeFrameDuplicates,captionGaps}=require('./youtube-auto-chapters.user.js');
   const list=[61,64,67,77,79,80,84,107,108].map((time,i)=>({

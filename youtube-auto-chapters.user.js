@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.25.0
+// @version      1.26.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -889,8 +889,73 @@
     return list.filter(c=>unnamedFrame(c)||(checkPairs&&c.title.split(' и ').every(part=>
       known.has(part.split(' №')[0])&&/^[^№]+ №\d+$/.test(part))));
   }
+  function captionQueue(limit){
+    let tail=Promise.resolve();
+    const jobs=new Set();
+    return {
+      get size(){return jobs.size;},
+      add(work){
+        const job=tail.then(work).finally(()=>jobs.delete(job));
+        tail=job;
+        jobs.add(job);
+        return jobs.size>=limit?jobs.values().next().value:undefined;
+      },
+      finish(){return tail;}
+    };
+  }
   // The userscript manager supplies the small JS loader. YouTube can disallow
-  // blob workers, so run one recognition at a time and yield between frames.
+  // blob workers, so use the same local engine on the page as a fallback.
+  async function createRecognizer({wasmBinary,eng,rus},signal){
+    const core=await TesseractCore({wasmBinary,TesseractProgress:()=>{}});
+    signal?.throwIfAborted();
+    core.FS.writeFile('eng.traineddata',eng);
+    core.FS.writeFile('rus.traineddata',rus);
+    core.FS.writeFile('/yac-config','user_defined_dpi 150\n');
+    const api=new core.TessBaseAPI();
+    signal?.addEventListener('abort',()=>{api.End();core.destroy(api);},{once:true});
+    if(api.Init(null,'eng+rus',1,'/yac-config')!==0)throw Error('Не удалось открыть языковые модели OCR.');
+    return ({bytes,mode})=>{
+      core.FS.writeFile('/input',bytes);
+      try{
+        if(api.SetImageFile(1,0)===1)throw Error('Не удалось прочитать кадр.');
+        api.SetVariable('tessedit_pageseg_mode',mode);
+        api.Recognize(null);
+        return {text:api.GetUTF8Text(),confidence:api.MeanTextConf()};
+      }finally{api.Clear();}
+    };
+  }
+  async function workerRecognizer(assets,signal){
+    // Reuse the pinned @require loader. No imports or network requests in
+    // the worker. Only one job may use the Tesseract instance at a time.
+    const code='const _scriptDir="", TesseractCore=('+TesseractCore.toString()+');\n'+
+      createRecognizer.toString()+`
+      let recognize;
+      self.onmessage=async({data})=>{
+        try{
+          if(!recognize){recognize=await createRecognizer(data);postMessage({ready:true});}
+          else postMessage(recognize(data));
+        }catch(e){postMessage({error:String(e.message||e)});}
+      };`;
+    const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+    let worker,rejectPending;
+    try{worker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+    function stop(){
+      worker.terminate();
+      rejectPending?.(signal.reason||Error('OCR остановлено'));
+    }
+    signal.addEventListener('abort',stop,{once:true});
+    function call(data){
+      signal.throwIfAborted();
+      return new Promise((resolve,reject)=>{
+        rejectPending=reject;
+        worker.onerror=e=>{e.preventDefault();reject(Error(e.message||'Worker unavailable'));};
+        worker.onmessage=({data})=>data.error?reject(Error(data.error)):resolve(data);
+        worker.postMessage(data,data.bytes?[data.bytes.buffer]:[]);
+      }).finally(()=>{rejectPending=null;});
+    }
+    try{await call(assets);return call;}
+    catch(e){signal.removeEventListener('abort',stop);stop();throw e;}
+  }
   async function captionReader(signal,report){
     report.engine='tesseract-wasm';
     report.step='loader';
@@ -909,15 +974,16 @@
     ]);
     signal.throwIfAborted();
     report.step='wasm';
-    const core=await TesseractCore({wasmBinary,TesseractProgress:()=>{}});
-    signal.throwIfAborted();
-    report.step='languages';
-    core.FS.writeFile('eng.traineddata',eng);
-    core.FS.writeFile('rus.traineddata',rus);
-    core.FS.writeFile('/yac-config','user_defined_dpi 150\n');
-    const api=new core.TessBaseAPI();
-    signal.addEventListener('abort',()=>{api.End();core.destroy(api);},{once:true});
-    if(api.Init(null,'eng+rus',1,'/yac-config')!==0)throw Error('Не удалось открыть языковые модели OCR.');
+    const assets={wasmBinary,eng,rus};
+    let recognize;
+    try{
+      recognize=await workerRecognizer(assets,signal);
+      report.engine='tesseract-worker';
+    }catch(e){
+      signal.throwIfAborted();
+      report.workerFallback=String(e.message).slice(0,120);
+      recognize=await createRecognizer(assets,signal);
+    }
     report.step='ready';
     return async(canvas,mode)=>{
       signal.throwIfAborted();
@@ -925,13 +991,7 @@
       if(!png)throw Error('Не удалось получить кадр.');
       const bytes=new Uint8Array(await png.arrayBuffer());
       signal.throwIfAborted();
-      core.FS.writeFile('/input',bytes);
-      try{
-        if(api.SetImageFile(1,0)===1)throw Error('Не удалось прочитать кадр.');
-        api.SetVariable('tessedit_pageseg_mode',mode);
-        api.Recognize(null);
-        return {text:api.GetUTF8Text(),confidence:api.MeanTextConf()};
-      }finally{api.Clear();}
+      return recognize({bytes,mode});
     };
   }
   function greenCrop(source,text){
@@ -963,7 +1023,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,captionGaps,mergeFrameDuplicates,withIntro,captionCandidates,captionName,captionBounds,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,captionQueue,captionGaps,mergeFrameDuplicates,withIntro,captionCandidates,captionName,captionBounds,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -2685,7 +2745,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.25.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.26.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2890,7 +2950,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.25.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.26.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -3132,7 +3192,7 @@
     const reset=button('Убрать главы','Вернуться к исходным главам',()=>save(true));
     reset.hidden=!saved.length;
     footer.append(start,reset,cancel,apply);
-    dialog.append(title,make('p','Выберите «По образцу», чтобы обвести надпись на текущем кадре. «Начать анализ» ищет белый номер на синем фоне или красный счётчик с зелёной подписью слева вверху с шагом 2 с. Плеер встанет на паузу. Затем прочитает подписи на кадрах и вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
+    dialog.append(title,make('p','Выберите «По образцу», чтобы обвести надпись на текущем кадре. «Начать анализ» ищет белый номер на синем фоне или красный счётчик с зелёной подписью слева вверху с шагом 2 с. Плеер встанет на паузу. Подписи читаются во время поиска. После анализа плеер вернётся к исходной позиции. Для распознавания загружаются модули с jsDelivr. Кадры остаются в браузере.'),status,area,strip,footer);
     const names=button('Распознать названия','Заполнить строки «Предмет 1» и т. п.',()=>run(true,null,false,draft?.template,draft));
     const more=button('Продолжить','Продолжить поиск с последней проверенной позиции',()=>run(false,null,false,draft.template,draft));
     const discard=button('Удалить черновик','Вернуться к сохранённым главам',()=>{
@@ -3415,6 +3475,55 @@
         }
         row.append(make('strong'),pic);strip.append(row);return row.firstChild;
       }
+      const profile=currentProfile(),known=new Set([...parseRules(jediItems).values(),...profile.types.values()]);
+      const ocr=new AbortController();
+      controller.signal.addEventListener('abort',()=>ocr.abort(),{once:true});
+      const queue=captionQueue(6);
+      let loading,loadError,done=0;
+      async function loadReader(){
+        let timer;
+        function arm(){
+          clearTimeout(timer);
+          if(!document.hidden)timer=setTimeout(()=>ocr.abort('timeout'),45000);
+        }
+        document.addEventListener('visibilitychange',arm);arm();
+        try{return await captionReader(ocr.signal,report);}
+        catch(e){
+          loadError=ocr.signal.reason==='timeout'?Error('Загрузка OCR заняла больше 45 секунд.'):e;
+          return null;
+        }finally{
+          clearTimeout(timer);document.removeEventListener('visibilitychange',arm);
+        }
+      }
+      function scanStatus(){
+        status.textContent=fmt(Math.min(duration,state.cursor))+' / '+fmt(duration)+
+          ' · Найдено: '+found.length+' · Названий: '+done+(queue.size?' · В очереди: '+queue.size:'')+
+          (loadError?' · Распознавание недоступно, ищу таймкоды':'');
+      }
+      // Capture the crop before the next seek. Serialize OCR jobs while
+      // the video decoder independently fetches the next frames.
+      async function recognizeCrop(image,mode,index,time,label){
+        try{
+          const read=await loading;
+          if(!read||controller.signal.aborted)return;
+          const result=await read(image,mode);
+          if(controller.signal.aborted||scanning!==task||getId()!==key)return;
+          const name=captionName(result,profile,!!template);
+          // A weak or incomplete first frame gets the normal retry pass.
+          if(!name||unnamedFrame({title:name})||result.confidence<55)return;
+          if(template&&!numberedCaption(name)&&!name.includes('/')&&result.confidence<80)return;
+          if(!template&&mode==='6'&&(!known.has(name.split(' №')[0])||!name.includes('(')&&!name.includes(' и ')))return;
+          found[index]=fmt(time)+' '+name;
+          label.textContent=fmt(time)+' · '+name;
+          area.value=found.join('\n');
+          report.inline=++done;report.updated=done;
+          recordProgress();
+        }catch(e){
+          if(!controller.signal.aborted)report.inlineError=String(e.message||e).slice(0,120);
+        }finally{
+          if(!controller.signal.aborted&&scanning===task)scanStatus();
+        }
+      }
       flushPosition();stopQueue();loopTime=null;lastSample=null;scanning=task;
       function saveOnHide(){
         if(!document.hidden||getId()!==key)return;
@@ -3450,6 +3559,7 @@
           }
         }
         if(!namesOnly){
+          loading=loadReader();
           let last=null;
           const interval=template?1:2;
           if(continuing&&found.length){
@@ -3463,7 +3573,7 @@
           for(let t=state.cursor;t<duration-.2;t+=interval){
             state.cursor=t;
             if(found.length&&t%10===0)recordProgress();
-            status.textContent=fmt(t)+' / '+fmt(duration)+' · Найдено: '+found.length;
+            scanStatus();
             const mask=await sample(t);
             if(!mask||sameCounter(last,mask))continue;
             const confirmAt=t+(template ? .25 : .45);
@@ -3471,6 +3581,8 @@
             let time=t;
             if(t<=lastTime){last=mask;continue;}
             const label=preview(mask);
+            const image=loadError?null:template?sampleImage(mask):mask.red?
+              greenCrop(v,mask.text):captionCrop(v,[0,.82,1,.18],true);
             if(template)sampleTimes.set(time,confirmAt);
             else if(t>=2&&t-1>lastTime&&sameCounter(mask,await sample(t-1)))time--;
             label.textContent=fmt(time)+' · Глава '+(found.length+1);
@@ -3479,8 +3591,15 @@
             area.value=found.join('\n');
             state.cursor=t+interval;
             recordProgress();
+            if(image){
+              const index=found.length-1,mode=template||mask.red?'7':'6';
+              const wait=queue.add(()=>recognizeCrop(image,mode,index,time,label));
+              if(wait)await wait;
+            }
           }
           state.pending=false;
+          await queue.finish();
+          controller.signal.throwIfAborted();
           if(found.length)recordProgress();
           if(found.length<2){
             if(template&&!prior)picker.hidden=false;
@@ -3489,26 +3608,16 @@
           area.value=found.join('\n');
         }
         const list=frameList(area.value,duration,true);
-        const profile=currentProfile(),known=new Set([...parseRules(jediItems).values(),...profile.types.values()]);
         const pending=captionCandidates(list,known,checkPairs);
         if(checkPairs&&!pending.length){status.textContent='Нет коротких названий с номером для уточнения.';return;}
-        if(!pending.length&&!(template&&captionGaps(list).length)){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
-        report.stage='loading';report.candidates=pending.length;
+        if(namesOnly&&!pending.length&&!(template&&captionGaps(list).length)){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
+        report.stage='loading';report.candidates=done+pending.length;
         if(!checkPairs)names.hidden=false;
-        status.textContent='Загрузка распознавания текста…';
-        let loadTimer;
-        function armLoadTimeout(){
-          clearTimeout(loadTimer);
-          if(!document.hidden)loadTimer=setTimeout(()=>controller.abort('timeout'),45000);
-        }
-        document.addEventListener('visibilitychange',armLoadTimeout);
-        armLoadTimeout();
-        let read;
-        try{read=await captionReader(controller.signal,report);}finally{
-          clearTimeout(loadTimer);document.removeEventListener('visibilitychange',armLoadTimeout);
-        }
+        if(pending.length)status.textContent='Проверяю оставшиеся подписи…';
+        const read=await (loading||loadReader());
+        controller.signal.throwIfAborted();
+        if(!read)throw loadError;
         report.stage='reading';
-        let done=0;
         for(const [index,c] of pending.entries()){
           report.at=c.time;
           const next=list[list.indexOf(c)+1]?.time??duration;
@@ -3605,7 +3714,7 @@
           status.textContent='Проверено глав: '+pending.length+' · Дополнено: '+done+'. Проверьте список перед сохранением.';
           return;
         }
-        status.textContent='Глав: '+cleaned.length+(report.merged?' · Убрано дублей: '+report.merged:'')+' · Распознано: '+done+' из '+pending.length+
+        status.textContent='Глав: '+cleaned.length+(report.merged?' · Убрано дублей: '+report.merged:'')+' · Распознано: '+done+' из '+report.candidates+
           (report.recovered?' · Восстановлено: '+report.recovered:'')+
           (report.gaps?.length?' · Проверьте пропуски: '+report.gaps.join(', '):'')+
           (names.hidden?'. Проверьте названия перед сохранением.':'. Для пропусков выделите подпись ниже или впишите название вручную.');
