@@ -227,6 +227,33 @@ test('template scans retain the first numbered caption and identify missing pack
   }
 });
 
+test('sample bounds reserve digit space on both sides and stay inside the frame',()=>{
+  const {captionBounds}=require('./youtube-auto-chapters.user.js');
+  const box=[.3,.25,.25,.08];
+  const [x,y,w,h]=captionBounds(box,1920,1080);
+  assert.ok(x<.23&&x+w>.62);
+  assert.equal(y,.25);assert.equal(h,.08);
+  assert.deepEqual(box,[.3,.25,.25,.08]);
+  assert.equal(captionBounds([0,0,.2,.08],1920,1080)[0],0);
+  const right=captionBounds([.8,.4,.2,.1],1920,1080);
+  assert.equal(right[0]+right[2],1);
+});
+
+test('a digit extending outside the original box is retained but distant background is ignored',()=>{
+  const {sampleMask,sameCounter}=require('./youtube-auto-chapters.user.js');
+  function overlay(extra,scenery){
+    const w=180,h=40,data=new Uint8ClampedArray(w*h*4);
+    for(let y=5;y<35;y++)for(let x=0;x<w;x++){
+      if(x>=30&&x<110&&x%15<7||extra&&x>=113&&x<125||scenery&&x>153){
+        data.fill(250,(y*w+x)*4,(y*w+x)*4+3);
+      }
+    }
+    return sampleMask(data,[250,250,250],w,h,[24,110]);
+  }
+  assert.ok(!sameCounter(overlay(false,false),overlay(true,false)));
+  assert.ok(sameCounter(overlay(true,false),overlay(true,true)));
+});
+
 test('template ink favours the white fill of thick dark outlined text',()=>{
   const {sampleInk}=require('./youtube-auto-chapters.user.js');
   const w=120,h=60,data=new Uint8ClampedArray(w*h*4).fill(87);

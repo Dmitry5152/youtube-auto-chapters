@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.24.1
+// @version      1.25.0
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -677,7 +677,15 @@
     }
     return ink;
   }
-  function sampleMask(data,ink,w,h){
+  // Keep the original rectangle for colour selection. Allow room for
+  // two more digits on either side of centred or right-aligned captions.
+  function captionBounds(box,width,height){
+    const [x,y,w,h]=box;
+    const pad=Math.min(w*.48,1.65*h*height/width);
+    const left=Math.max(0,x-pad),right=Math.min(1,x+w+pad);
+    return [left,y,right-left,h];
+  }
+  function sampleMask(data,ink,w,h,core=null){
     if(!ink)return null;
     const pixels=new Uint8Array(w*h);
     let count=0;
@@ -686,12 +694,29 @@
       const r=data[i*4]-ink[0],g=data[i*4+1]-ink[1],b=data[i*4+2]-ink[2];
       if(r*r+g*g+b*b<limit*limit){pixels[i]=1;count++;}
     }
+    if(core){
+      // Stop extending at a blank gap or a solid strip of background.
+      for(const side of [-1,1]){
+        let gap=0,stop=false;
+        const start=side<0?core[0]-1:core[1];
+        for(let x=start;x>=0&&x<w;x+=side){
+          let n=0;
+          for(let i=x;i<pixels.length;i+=w)n+=pixels[i];
+          gap=n<2?gap+1:0;
+          if(gap>h*.27||n>h*.94)stop=true;
+          if(stop&&n){
+            for(let i=x;i<pixels.length;i+=w)pixels[i]=0;
+            count-=n;
+          }
+        }
+      }
+    }
     return count>w*h*.015&&count<w*h*.75?{pixels,count,w,h}:null;
   }
   function similarSample(ref,mask){
     if(!mask||mask.count<ref.count*.42||mask.count>ref.count*1.9)return false;
     // A centred label may move sideways when its number gains a digit.
-    for(let dx=0;dx<=ref.w*.12;dx+=2){
+    for(let dx=0;dx<=Math.min(ref.w*.25,ref.h*1.65);dx+=2){
       for(const offset of dx?[dx,-dx]:[0]){
         let overlap=0;
         for(let i=0;i<ref.pixels.length;i++){
@@ -938,7 +963,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,captionGaps,mergeFrameDuplicates,withIntro,captionCandidates,captionName,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,captionGaps,mergeFrameDuplicates,withIntro,captionCandidates,captionName,captionBounds,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -948,6 +973,16 @@
     #yac-frames [role=status]{font-weight:bold}
     #yac-frames textarea{box-sizing:border-box;width:100%;height:130px;padding:10px;background:var(--yac-soft);color:inherit;border:1px solid var(--yac-line);border-radius:8px;font:14px/1.5 monospace}
     #yac-frames canvas{display:block;width:100%;margin:4px 0 12px}
+    #yac-frames:has(.yac-picker:not([hidden])){width:min(1080px,97vw);padding:12px 16px}
+    #yac-frames:has(.yac-picker:not([hidden]))> :is(textarea,p:not([role]),div){display:none}
+    #yac-frames .yac-picker canvas{margin:0 auto 8px;outline:1px solid var(--yac-line);border-radius:4px}
+    #yac-frames .yac-picker canvas:focus-visible{outline:2px solid #639df7}
+    #yac-frames .yac-crop-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+    #yac-frames .yac-crop-tools label{display:flex;gap:5px;align-items:center}
+    #yac-frames .yac-crop-tools input{accent-color:#2452ce}
+    #yac-frames:has(.yac-picker:not([hidden]))>footer:not(:has(button:disabled)){display:none}
+    #yac-frames .yac-detail-box{display:flex;align-items:center;justify-content:center;height:90px;background:var(--yac-soft);border-radius:8px;overflow:hidden}
+    #yac-frames .yac-picker .yac-detail{width:auto;max-width:100%;height:auto;max-height:88px;object-fit:contain;margin:0}
     #yac-frames [hidden]{display:none!important}
     #yac-frames footer{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:8px;padding:12px 0;background:var(--yac-paper)}
     #yac-frames button{cursor:pointer;background:var(--yac-soft);color:inherit;border:1px solid var(--yac-line);border-radius:9px;padding:9px 14px;font:600 14px Roboto,Arial,sans-serif}
@@ -2650,7 +2685,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.24.1]',message,details);
+    console.info('[YouTube Auto Chapters 1.25.0]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2855,7 +2890,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.24.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.25.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -3125,47 +3160,144 @@
     });
     const picker=make('section'),hint=make('p');
     const surface=make('canvas'),source=make('canvas'),paint=surface.getContext('2d');
+    picker.className='yac-picker';
     surface.style.cssText='cursor:crosshair;touch-action:none';
-    let region=null,anchor=null,byExample=false;
+    surface.tabIndex=0;
+    surface.setAttribute('aria-label','Выделение подписи. Стрелки перемещают, Shift со стрелками меняет размер.');
+    const detail=make('canvas'),tools=make('div'),padding=make('input'),padLabel=make('label');
+    const detailBox=make('div'),emptyDetail=make('span','Здесь появится увеличенная надпись');
+    detailBox.className='yac-detail-box';detailBox.append(emptyDetail,detail);
+    detail.className='yac-detail';tools.className='yac-crop-tools';
+    padding.type='checkbox';padding.checked=true;
+    padLabel.append(padding,'Запас для цифр');
+    let region=null,anchor=null,byExample=false,zoom=1,ox=0,oy=0;
     const example=button('По образцу','Выбрать надпись на текущем кадре',()=>{
       if(scanning||!alive()||v.seeking||v.readyState<2){status.textContent='Дождитесь загрузки кадра.';return;}
       offerRegion(true);
       status.textContent='Образец с кадра '+fmt(v.currentTime)+' · Шаг поиска 1 с';
-      surface.scrollIntoView({block:'center'});
+      dialog.scrollTop=0;
     });
     footer.insertBefore(example,start);
-    const retry=button('Прочитать выделенное','',()=>byExample?run(false,null,false,region):run(true,region));
-    picker.hidden=true;picker.append(hint,surface,retry);area.after(picker);
+    const retry=button('Прочитать выделенное','',()=>byExample?run(false,null,false,region,null,padding.checked):run(true,region));
+    const restart=button('Сбросить','Очистить выделение',()=>{region=anchor=null;setZoom(1);});
+    const magnify=button('Увеличить ×2','Приблизить выбранный участок кадра',()=>{
+      const [x,y,w,h]=region||[0,0,1,1];
+      setZoom(zoom===4?1:zoom*2,x+w/2,y+h/2);
+      surface.focus({preventScroll:true});
+    });
+    const back=button('К списку','Закрыть выбор области',()=>{picker.hidden=true;dialog.scrollTop=0;});
+    tools.append(magnify,restart,back,padLabel,retry);
+    picker.hidden=true;picker.append(hint,surface,tools,detailBox);area.after(picker);
+    padding.onchange=()=>drawRegion();
+    function setZoom(level,x=.5,y=.5){
+      zoom=level;ox=clamp(x-.5/zoom,1-1/zoom);oy=clamp(y-.5/zoom,1-1/zoom);
+      magnify.textContent=zoom===4?'Весь кадр':'Увеличить ×'+zoom*2;
+      drawRegion();
+    }
+    const handles=[[0,0,'nw'],[.5,0,'n'],[1,0,'ne'],[1,.5,'e'],[1,1,'se'],[.5,1,'s'],[0,1,'sw'],[0,.5,'w']];
+    function drawRegion(){
+      const W=surface.width,H=surface.height,scale=W/(surface.clientWidth||W)/zoom;
+      paint.setTransform(zoom,0,0,zoom,-ox*W*zoom,-oy*H*zoom);
+      paint.drawImage(source,0,0);
+      retry.disabled=!region||region[2]<.025||region[3]<.015;
+      detail.hidden=retry.disabled;
+      emptyDetail.hidden=!detail.hidden;
+      if(!region)return;
+      const [x,y,w,h]=region.map((n,i)=>n*(i%2?H:W));
+      const bounds=byExample&&padding.checked?captionBounds(region,W,H):region;
+      const [left,top,width,height]=bounds.map((n,i)=>n*(i%2?H:W));
+      paint.fillStyle='#0009';paint.fillRect(0,0,W,H);
+      if(width>0&&height>0)paint.drawImage(source,left,top,width,height,left,top,width,height);
+      paint.lineWidth=2*scale;paint.strokeStyle='#ffda44';
+      if(bounds!==region){
+        paint.setLineDash([4*scale,4*scale]);paint.strokeRect(left,top,width,height);paint.setLineDash([]);
+      }
+      paint.strokeRect(x,y,w,h);
+      paint.fillStyle='#fff';paint.strokeStyle='#121821';paint.lineWidth=scale;
+      for(const [a,b] of handles){
+        paint.beginPath();paint.arc(x+a*w,y+b*h,4*scale,0,Math.PI*2);paint.fill();paint.stroke();
+      }
+      if(detail.hidden)return;
+      const ratio=Math.min(176/height,1600/width);
+      detail.width=Math.round(width*ratio);detail.height=Math.round(height*ratio);
+      detail.getContext('2d').drawImage(source,left,top,width,height,0,0,detail.width,detail.height);
+    }
+    function hit([u,v]){
+      if(!region)return '';
+      const [x,y,w,h]=region;
+      let nearest='',distance=10;
+      for(const [a,b,name] of handles){
+        const d=zoom*Math.hypot((u-x-a*w)*surface.clientWidth,(v-y-b*h)*surface.clientHeight);
+        if(d<distance){nearest=name;distance=d;}
+      }
+      return nearest||(u>=x&&u<=x+w&&v>=y&&v<=y+h?'move':'');
+    }
+    const clamp=(n,max)=>Math.max(0,Math.min(max,n));
+    function adjust(box,mode,dx,dy){
+      let [x,y,w,h]=box;
+      if(mode==='move')return [clamp(x+dx,1-w),clamp(y+dy,1-h),w,h];
+      let r=x+w,b=y+h;
+      if(mode.includes('w'))x=clamp(x+dx,r);
+      if(mode.includes('e'))r=Math.max(x,Math.min(1,r+dx));
+      if(mode.includes('n'))y=clamp(y+dy,b);
+      if(mode.includes('s'))b=Math.max(y,Math.min(1,b+dy));
+      return [x,y,r-x,b-y];
+    }
     function point(e){
       const r=surface.getBoundingClientRect();
-      return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height].map(n=>Math.max(0,Math.min(1,n)));
+      return [ox+clamp((e.clientX-r.left)/r.width,1)/zoom,oy+clamp((e.clientY-r.top)/r.height,1)/zoom];
     }
+    surface.onwheel=e=>{
+      if(anchor||scanning||e.ctrlKey||e.metaKey||!e.deltaY)return;
+      const level=clamp(zoom*(e.deltaY<0?2:.5),4);
+      if(level<1||level===zoom)return;
+      e.preventDefault();e.stopPropagation();
+      setZoom(level,...point(e));
+    };
     surface.onpointerdown=e=>{
-      if(scanning)return;
-      surface.setPointerCapture(e.pointerId);anchor=point(e);region=null;retry.disabled=true;
-      paint.drawImage(source,0,0);
+      if(scanning||e.button!==0||anchor)return;
+      surface.setPointerCapture(e.pointerId);
+      const start=point(e);
+      anchor={start,mode:hit(start),box:region,id:e.pointerId};
+      retry.disabled=true;
     };
     surface.onpointermove=e=>{
-      if(!anchor)return;
-      const [x,y]=anchor,[u,w]=point(e);
-      region=[Math.min(x,u),Math.min(y,w),Math.abs(u-x),Math.abs(w-y)];
-      paint.drawImage(source,0,0);paint.strokeStyle='#ffda44';paint.lineWidth=4;
-      paint.strokeRect(...region.map((n,i)=>n*(i%2?surface.height:surface.width)));
+      const pos=point(e);
+      if(!anchor){
+        const mode=hit(pos);
+        surface.style.cursor=mode==='move'?'move':mode?mode+'-resize':'crosshair';
+        return;
+      }
+      if(e.pointerId!==anchor.id)return;
+      const [x,y]=anchor.start,[u,w]=pos;
+      region=anchor.mode?adjust(anchor.box,anchor.mode,u-x,w-y):
+        [Math.min(x,u),Math.min(y,w),Math.abs(u-x),Math.abs(w-y)];
+      drawRegion();
     };
     surface.onpointerup=e=>{
+      if(anchor?.id!==e.pointerId)return;
       surface.onpointermove(e);anchor=null;
-      retry.disabled=!region||region[2]<.025||region[3]<.015;
     };
-    surface.onpointercancel=()=>{anchor=null;region=null;retry.disabled=true;};
+    surface.onpointercancel=()=>{region=anchor?.box||null;anchor=null;drawRegion();};
+    surface.onkeydown=e=>{
+      if(!region||anchor||!e.key.startsWith('Arrow'))return;
+      e.preventDefault();e.stopPropagation();
+      const dx=Number(e.key==='ArrowRight')-Number(e.key==='ArrowLeft');
+      const dy=Number(e.key==='ArrowDown')-Number(e.key==='ArrowUp');
+      region=adjust(region,e.shiftKey?'se':'move',dx/source.width,dy/source.height);drawRegion();
+    };
     function offerRegion(template=false){
       byExample=template;
       if(template)exampleTime=v.currentTime;
       retry.textContent=template?'Найти главы по образцу':'Прочитать выделенное';
-      hint.textContent=template?'Обведите надпись вместе с номером. Оставьте немного места для следующих цифр. Будем искать похожий текст в этой части кадра.':'Выделите мышью подпись на кадре. Выбранная область будет использована для оставшихся названий.';
+      hint.textContent=(template?'Обведите надпись с номером. Пунктир показывает запас для цифр. ':'Обведите подпись. ')+
+        'Тяните за центр или за белые точки. Стрелки двигают рамку, Shift со стрелками меняет размер.';
+      padLabel.hidden=!template;padding.checked=true;
       region=anchor=null;retry.disabled=true;
       surface.width=source.width=Math.min(1920,v.videoWidth);surface.height=source.height=Math.round(source.width*v.videoHeight/v.videoWidth);
       source.getContext('2d').drawImage(v,0,0,source.width,source.height);
-      paint.drawImage(source,0,0);picker.hidden=false;
+      surface.style.width='min(100%, '+(49*source.width/source.height)+'vh)';
+      picker.hidden=false;setZoom(1);
     }
     const pairs=button('Уточнить названия','Найти названия в скобках и проверить пары в сохранённых главах',()=>run(true,null,true));
     pairs.hidden=!saved.length;
@@ -3176,7 +3308,7 @@
     for(const event of ['click','keydown','keyup','pointerdown'])dialog.addEventListener(event,e=>e.stopPropagation());
     (document.fullscreenElement||document.body).append(dialog);dialog.showModal();
 
-    async function run(namesOnly=false,box=null,checkPairs=false,template=null,prior=null){
+    async function run(namesOnly=false,box=null,checkPairs=false,template=null,prior=null,expand=prior?.expand!==false){
       if(scanning)return;
       if(!alive()||v.seeking||player.classList.contains('ytp-live')||playerResponse()?.videoDetails?.isLive){
         status.textContent='Дождитесь загрузки обычного видео без рекламы.';return;
@@ -3192,45 +3324,62 @@
       }
       const found=continuing&&prior.text?prior.text.trim().split(/\r?\n/).filter(s=>s.trim()):[];
       const state=namesOnly?(draft||{duration,cursor:0,pending:false,text:area.value}):
-        {duration,template,at:prior?.at??exampleTime,cursor:prior?.cursor||0,pending:true,text:prior?.text||''};
+        {duration,template,expand,at:prior?.at??exampleTime,cursor:prior?.cursor||0,pending:true,text:prior?.text||''};
       function recordProgress(){
         state.text=area.value;
         checkpoint(state);
       }
-      let ink,reference;
+      let ink,reference,core,searchBox=template;
       const sampleTimes=new Map();
       function cropPixels(frame){
-        const [x,y,w,h]=template,sw=frame.videoWidth||frame.width,sh=frame.videoHeight||frame.height;
+        const [x,y,w,h]=searchBox,sw=frame.videoWidth||frame.width,sh=frame.videoHeight||frame.height;
         ctx.drawImage(frame,x*sw,y*sh,w*sw,h*sh,0,0,canvas.width,canvas.height);
         return ctx.getImageData(0,0,canvas.width,canvas.height).data;
       }
-      async function waitForPlayer(restore){
-        const until=Date.now()+2000;
+      // Media events still run in a background tab when timer polling
+      // is throttled. Keep a watchdog for players that omit seeked.
+      function waitForMedia(restore){
+        return new Promise(resolve=>{
+          const events=['seeked','loadeddata','loadedmetadata','canplay','error','emptied'];
+          const timer=setTimeout(wake,500);
+          function wake(){
+            clearTimeout(timer);
+            for(const type of events)v.removeEventListener(type,wake);
+            document.removeEventListener('visibilitychange',wake);
+            controller.signal.removeEventListener('abort',wake);
+            resolve();
+          }
+          for(const type of events)v.addEventListener(type,wake);
+          document.addEventListener('visibilitychange',wake);
+          if(!restore)controller.signal.addEventListener('abort',wake);
+        });
+      }
+      async function waitForPlayer(restore,frame=false){
+        let remaining=frame?10000:2000;
         for(;;){
           const reason=interruption();
           if(reason)throw Error(reason);
           if(!restore)controller.signal.throwIfAborted();
-          if(ready())return;
-          if(Date.now()>=until)throw Error(Number.isFinite(v.duration)&&v.duration>0&&Math.abs(v.duration-duration)>=0.5?
+          if(ready()&&(!frame||(!v.seeking&&v.readyState>=2)))return;
+          if(v.error)throw Error('Плеер сообщил об ошибке видео.');
+          if(remaining<=0&&frame)throw Error('Плеер не загрузил кадр '+fmt(v.currentTime));
+          if(remaining<=0)throw Error(Number.isFinite(v.duration)&&v.duration>0&&Math.abs(v.duration-duration)>=0.5?
             'Изменилась длительность видео. Откройте «По кадрам» заново.':'Плеер не вернул длительность или позицию видео.');
-          await new Promise(resolve=>setTimeout(resolve,80));
+          const hidden=document.hidden,before=performance.now();
+          await waitForMedia(restore);
+          if(restore||(!hidden&&!document.hidden))remaining-=Math.min(1000,performance.now()-before);
         }
       }
       async function sample(t,{restore=false,seekOnly=false,recheck=false}={}){
         if(!restore)report.target=t;
         await waitForPlayer(restore);
         v.currentTime=t;
-        const until=Date.now()+10000;
-        for(;;){
-          await waitForPlayer(restore);
-          if(!v.seeking&&v.readyState>=2)break;
-          if(Date.now()>until)throw Error('Плеер не загрузил кадр '+fmt(t));
-          await new Promise(resolve=>setTimeout(resolve,40));
-        }
+        await waitForPlayer(restore,true);
+        if(document.hidden&&!restore)report.backgroundFrames=(report.backgroundFrames||0)+1;
         if(restore||seekOnly)return;
         if(!v.paused||Math.abs(v.currentTime-t)>0.6)throw Error('Позиция видео изменилась. Анализ остановлен.');
         if(template){
-          const mask=sampleMask(cropPixels(v),ink,canvas.width,canvas.height);
+          const mask=sampleMask(cropPixels(v),ink,canvas.width,canvas.height,core);
           // A moving label can miss the template threshold. During gap
           // recovery the number is checked by OCR on two frames instead.
           return recheck||!reference||similarSample(reference,mask)?mask:null;
@@ -3267,6 +3416,11 @@
         row.append(make('strong'),pic);strip.append(row);return row.firstChild;
       }
       flushPosition();stopQueue();loopTime=null;lastSample=null;scanning=task;
+      function saveOnHide(){
+        if(!document.hidden||getId()!==key)return;
+        if(found.length||draft===state)checkpoint(state);
+      }
+      document.addEventListener('visibilitychange',saveOnHide);
       v.pause();start.disabled=apply.disabled=reset.disabled=area.disabled=true;
       cancel.textContent='Остановить';if(!namesOnly)strip.replaceChildren();
       more.disabled=discard.disabled=example.disabled=pairs.disabled=names.disabled=true;picker.hidden=true;
@@ -3281,7 +3435,14 @@
           canvas.width=Math.max(32,Math.min(1280,Math.round(96*template[2]*source.width/(template[3]*source.height))));
           const data=cropPixels(source);
           ink=sampleInk(data,canvas.width,canvas.height);
-          reference=sampleMask(data,ink,canvas.width,canvas.height);
+          if(expand){
+            searchBox=captionBounds(template,source.width,source.height);
+            canvas.width=Math.round(canvas.width*searchBox[2]/template[2]);
+            const scale=canvas.width/searchBox[2];
+            core=[Math.round((template[0]-searchBox[0])*scale),Math.round((template[0]+template[2]-searchBox[0])*scale)];
+          }
+          report.template=template;report.searchBox=searchBox;
+          reference=sampleMask(expand?cropPixels(source):data,ink,canvas.width,canvas.height,core);
           if(!reference){
             if(!prior)picker.hidden=false;
             status.textContent='Не удалось отделить буквы от фона. Выделите текст с небольшим отступом.';
@@ -3335,9 +3496,17 @@
         report.stage='loading';report.candidates=pending.length;
         if(!checkPairs)names.hidden=false;
         status.textContent='Загрузка распознавания текста…';
-        const timer=setTimeout(()=>controller.abort('timeout'),45000);
+        let loadTimer;
+        function armLoadTimeout(){
+          clearTimeout(loadTimer);
+          if(!document.hidden)loadTimer=setTimeout(()=>controller.abort('timeout'),45000);
+        }
+        document.addEventListener('visibilitychange',armLoadTimeout);
+        armLoadTimeout();
         let read;
-        try{read=await captionReader(controller.signal,report);}finally{clearTimeout(timer);}
+        try{read=await captionReader(controller.signal,report);}finally{
+          clearTimeout(loadTimer);document.removeEventListener('visibilitychange',armLoadTimeout);
+        }
         report.stage='reading';
         let done=0;
         for(const [index,c] of pending.entries()){
@@ -3351,7 +3520,7 @@
             if(template){
               const text=mask?captionName(await read(sampleImage(mask),'7'),profile,true):'';
               if(numberedCaption(text))return text;
-              const raw=captionName(await read(captionCrop(v,template),'7'),profile,true);
+              const raw=captionName(await read(captionCrop(v,searchBox),'7'),profile,true);
               return numberedCaption(raw)?raw:text||raw;
             }else if(box){
               name=captionName(await read(captionCrop(v,box),'6'),profile,true);
@@ -3450,6 +3619,7 @@
         status.textContent=stopped?'Анализ остановлен.'+(draft?' Глав в черновике: '+draft.text.split('\n').filter(Boolean).length+'.':''):e.name==='SecurityError'?'Браузер запретил чтение кадров. Можно ввести главы вручную.':
           report.error+(report.updated?' Уже распознано: '+report.updated+'. Результат остался в списке.':'');
       }finally{
+        document.removeEventListener('visibilitychange',saveOnHide);
         try{sessionStorage.setItem('yac:lastOCR:'+key,JSON.stringify(report));}catch{}
         controller.abort();
         try{if(alive()&&v.currentTime!==origin)await sample(origin,{restore:true});}catch{status.textContent+=' Не удалось восстановить позицию.';}
