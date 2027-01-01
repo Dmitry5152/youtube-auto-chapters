@@ -212,6 +212,31 @@ test('photo prompts require evidence for every item and support non-translation 
   assert.ok(!translationRequest('videos','abc Video',{task:'short'}).includes('[ГОТОВО]'));
 });
 
+test('template scans retain the first numbered caption and identify missing packages',()=>{
+  const {mergeFrameDuplicates,captionGaps}=require('./youtube-auto-chapters.user.js');
+  const list=[61,64,67,77,79,80,84,107,108].map((time,i)=>({
+    time,title:'Package '+(i%2?'#':'№')+[1,1,2,2,3,3,3,5,5][i]
+  }));
+  const clean=mergeFrameDuplicates(list,undefined,true);
+  assert.deepEqual(clean.map(c=>c.time),[61,67,79,107]);
+  assert.deepEqual(captionGaps(clean),[{left:clean[2],right:clean[3],label:'package',first:4,last:4}]);
+  assert.ok(mergeFrameDuplicates(list,t=>t===77,true).some(c=>c.time===77));
+  assert.deepEqual(mergeFrameDuplicates(list),list);
+  for(const title of ['Chest №5','Package №1','Package №100','Предмет 5','Package №5 (extra)']){
+    assert.deepEqual(captionGaps([clean[2],{time:107,title}]),[]);
+  }
+});
+
+test('template ink favours the white fill of thick dark outlined text',()=>{
+  const {sampleInk}=require('./youtube-auto-chapters.user.js');
+  const w=120,h=60,data=new Uint8ClampedArray(w*h*4).fill(87);
+  for(let y=10;y<50;y++)for(let x=10;x<110;x++){
+    const value=y>=15&&y<45&&x%20<10?250:10;
+    data.fill(value,(y*w+x)*4,(y*w+x)*4+3);
+  }
+  assert.deepEqual(sampleInk(data,w,h),[250,250,250]);
+});
+
 test('one-second duplicate from region OCR keeps the original start and next boundary', () => {
   const {mergeFrameDuplicates,withIntro}=require('./youtube-auto-chapters.user.js');
   const caption='Force Tear (Fractured Dexterity)';

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Auto Chapters
 // @namespace    https://github.com/Dmitry5152/youtube-auto-chapters
-// @version      1.24.0
+// @version      1.24.1
 // @description  Восстанавливает главы YouTube из таймкодов описания.
 // @match        https://www.youtube.com/*
 // @updateURL    https://raw.githubusercontent.com/Dmitry5152/youtube-auto-chapters/main/youtube-auto-chapters.user.js
@@ -669,7 +669,10 @@
     for(const bin of bins.values()){
       const rgb=[bin.r/bin.n,bin.g/bin.n,bin.b/bin.n];
       const contrast=Math.max(...rgb)-Math.min(...rgb);
-      const score=(bin.n-3*bin.edge)*(1+contrast/55);
+      // White lettering often has a thicker black outline that merges
+      // with the scenery. Prefer a compact bright fill over that outline.
+      const bright=Math.min(...rgb)>225&&bin.n<w*h*.4;
+      const score=(bin.n-3*bin.edge)*(1+contrast/55)*(bright?2.25:1);
       if(score>best){best=score;ink=rgb;}
     }
     return ink;
@@ -715,14 +718,18 @@
       if(!a.pixels||!b.pixels)return false;
       // Even one narrow stroke can turn a 5 into a 6. Ignore isolated
       // compression noise at the edges, count changes inside the strokes.
-      let changed=0;
-      const w=a.w;
-      for(let i=w+1;i<a.pixels.length-w-1;i++){
-        if(a.pixels[i]===b.pixels[i])continue;
-        const empty=a.pixels[i]?b.pixels:a.pixels;
-        if(!empty[i-1]&&!empty[i+1]&&!empty[i-w]&&!empty[i+w])changed++;
+      const w=a.w,limit=Math.max(14,(a.count+b.count)*.004);
+      for(const offset of [0,w,-w,1,-1]){
+        let changed=0;
+        for(let i=2*w+1;i<a.pixels.length-2*w-1;i++){
+          const j=i+offset;
+          if(a.pixels[i]===b.pixels[j])continue;
+          const empty=a.pixels[i]?b.pixels:a.pixels,k=a.pixels[i]?j:i;
+          if(!empty[k-1]&&!empty[k+1]&&!empty[k-w]&&!empty[k+w]&&++changed>=limit)break;
+        }
+        if(changed<limit)return true;
       }
-      return changed<Math.max(14,(a.count+b.count)*.004);
+      return false;
     }
     if(a.red||b.red){
       if(!a.red||!b.red)return false;
@@ -776,17 +783,36 @@
       return d;
     }catch{return null;}
   }
-  // A changing overlay can be detected twice, one second apart. Only collapse
-  // matching captions, never a short chapter based on duration alone.
-  function mergeFrameDuplicates(list,protectedAt=()=>false){
+  function numberedCaption(title){
+    const m=title.trim().match(/^([\p{L}][\p{L}'’ -]*?)\s*[№#]\s*(\d{1,4})$/u);
+    return m?{label:normal(m[1]),number:Number(m[2])}:null;
+  }
+  function captionGaps(list){
+    const gaps=[];
+    for(let i=1;i<list.length;i++){
+      const left=list[i-1],right=list[i];
+      const a=numberedCaption(left.title),b=numberedCaption(right.title);
+      if(!a||!b||a.label!==b.label||b.number<=a.number+1||b.number-a.number>6)continue;
+      gaps.push({left,right,label:a.label,first:a.number+1,last:b.number-1});
+    }
+    return gaps;
+  }
+  // Only extend the duplicate window for consecutive numbered captures
+  // in a template scan. Never collapse a chapter just because it is short.
+  function mergeFrameDuplicates(list,protectedAt=()=>false,template=false){
     const result=[];
     for(const c of list){
       const prev=result.at(-1);
-      if(prev&&c.time-prev.time===1&&normal(prev.title)===normal(c.title)&&
-        !protectedAt(c.time,prev.time))continue;
+      if(prev&&!protectedAt(c.time,prev.time)){
+        if(c.time-prev.time===1&&normal(prev.title)===normal(c.title))continue;
+        if(template&&c.time-prev.time<=60){
+          const a=numberedCaption(prev.title),b=numberedCaption(c.title);
+          if(a&&b&&a.label===b.label&&a.number===b.number)continue;
+        }
+      }
       result.push(c);
     }
-    return result.length>=2?result:list;
+    return template||result.length>=2?result:list;
   }
   function withoutDetails(title){
     return title.replace(/([№#]\d+)\s+\([^()]*\)/gu,'$1');
@@ -912,7 +938,7 @@
     return c;
   }
   // Export only for the standalone Node parser tests; no browser global.
-  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,mergeFrameDuplicates,withIntro,captionCandidates,captionName,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
+  if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports={reverseFps,reverseTarget,pageChapters,collectionMatches,quickTransfers,sameLocation,transferMatches,transferComplete,sectionItems,extendsCaption,completionWrites,captionGaps,mergeFrameDuplicates,withIntro,captionCandidates,captionName,sampleInk,sampleMask,similarSample,counterMask,colorCounter,sameCounter,frameList,frameDraft,uniqueTerms,termChanges,translationRequest,replaceTerm,batchChanges,applyNames,writeBatch,titleTranslator,guideProfile,groupOf,guideCatalog,guideDone,translateItems,itemTypes,itemStats,planetOf,watchJson,category,parseLabels,parse,fmt,mergeRanges,isWatched,storyboardTile,coverageFraction,nextChapterIndex,nextYellowIndex,parseBookmarkText,mergeBookmarkRecord,sameBoundaries}; return; }
   const style = document.createElement('style');
   style.textContent = `
     #yac-frames{box-sizing:border-box;width:min(760px,96vw);max-height:90vh;overflow:auto;margin:auto;padding:20px 20px 0;border:1px solid var(--yac-line);border-radius:16px;background:var(--yac-paper);color:var(--yac-ink);font:14px/1.5 Roboto,Arial,sans-serif;box-shadow:0 12px 64px #0005;text-align:left}
@@ -2624,7 +2650,7 @@
   function log(message, details={}) {
     const entry={time:new Date().toISOString(),message,...details};
     diagnostic.push(entry);if(diagnostic.length>100)diagnostic.shift();
-    console.info('[YouTube Auto Chapters 1.24.0]',message,details);
+    console.info('[YouTube Auto Chapters 1.24.1]',message,details);
   }
   let lastSeekRequest=null;
   function confirmIntroSkip(request,v){
@@ -2829,7 +2855,7 @@
     const playerTitles=Array.from(document.querySelectorAll('#movie_player [class*="title"]'))
       .filter(el=>el.getClientRects().length&&el.textContent.trim()).slice(0,12)
       .map(el=>({class:el.getAttribute('class'),text:el.textContent.trim().slice(0,180)}));
-    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.24.0',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
+    const data=JSON.stringify({indexScan,playerTitles,captionScan,lastCaptionFailure,version:'1.24.1',video:id,chapters:chapters.length,site:snapshot,playback:playbackSnapshot(),events:diagnostic},null,2);
     Promise.resolve().then(()=>navigator.clipboard.writeText(data)).then(()=>log('diagnostic copied')).catch(()=>window.prompt('Скопируйте диагностику:',data));
   }
   function buildSidebar(){
@@ -2995,9 +3021,9 @@
   }
   const frameKey=key=>'yac:frames:v1:'+key;
   let scanning=null,frameButton=null;
-  function cleanFrames(list){
+  function cleanFrames(list,template=false){
     return mergeFrameDuplicates(list,(t,prev)=>marks[t]||notes[t]||
-      chapterLabels.names?.[timeKey(t)]||chapterLabels.names?.[timeKey(prev)]);
+      chapterLabels.names?.[timeKey(t)]||chapterLabels.names?.[timeKey(prev)],template);
   }
   function savedFrames(key,duration){
     try{
@@ -3082,7 +3108,12 @@
     function updateDraft(){
       more.hidden=!draft?.pending;discard.hidden=!draft;
       if(draft?.pending)more.textContent='Продолжить с '+fmt(draft.cursor);
-      try{names.hidden=!frameList(area.value,duration,true).some(unnamedFrame);}catch{names.hidden=true;}
+      try{
+        const rows=frameList(area.value,duration,true);
+        const gaps=draft?.template&&captionGaps(rows).length;
+        names.hidden=!rows.some(unnamedFrame)&&!gaps;
+        names.textContent=gaps&&!rows.some(unnamedFrame)?'Проверить пропуски':'Распознать названия';
+      }catch{names.hidden=true;}
     }
     if(draft)status.textContent='Восстановлен черновик'+(draft.pending?' · Проверено до '+fmt(draft.cursor):'')+'.';
     updateDraft();
@@ -3185,7 +3216,7 @@
           await new Promise(resolve=>setTimeout(resolve,80));
         }
       }
-      async function sample(t,restore=false,seekOnly=false){
+      async function sample(t,{restore=false,seekOnly=false,recheck=false}={}){
         if(!restore)report.target=t;
         await waitForPlayer(restore);
         v.currentTime=t;
@@ -3200,7 +3231,9 @@
         if(!v.paused||Math.abs(v.currentTime-t)>0.6)throw Error('Позиция видео изменилась. Анализ остановлен.');
         if(template){
           const mask=sampleMask(cropPixels(v),ink,canvas.width,canvas.height);
-          return !reference||similarSample(reference,mask)?mask:null;
+          // A moving label can miss the template threshold. During gap
+          // recovery the number is checked by OCR on two frames instead.
+          return recheck||!reference||similarSample(reference,mask)?mask:null;
         }
         ctx.drawImage(v,0,0,v.videoWidth/2,v.videoHeight/5,0,0,480,108);
         return counterMask(ctx.getImageData(0,0,120,75).data)||
@@ -3213,7 +3246,7 @@
           if(!label)break;
           const count=Math.max(1,itemTypes(c.title,profile).length);
           const range=count===1?String(number):number+'–'+(number+count-1);
-          label.textContent=fmt(c.time)+' · № '+range+(unnamedFrame(c)?'':' · '+c.title);
+          label.textContent=fmt(c.time)+' · '+(template&&numberedCaption(c.title)?c.title:'№ '+range+(unnamedFrame(c)?'':' · '+c.title));
           number+=count;
         }
       }
@@ -3240,7 +3273,7 @@
       try{
         if(template){
           if(prior){
-            await sample(prior.at,false,true);
+            await sample(prior.at,{seekOnly:true});
             source.width=Math.min(1920,v.videoWidth);source.height=Math.round(source.width*v.videoHeight/v.videoWidth);
             source.getContext('2d').drawImage(v,0,0,source.width,source.height);
           }
@@ -3298,7 +3331,7 @@
         const profile=currentProfile(),known=new Set([...parseRules(jediItems).values(),...profile.types.values()]);
         const pending=captionCandidates(list,known,checkPairs);
         if(checkPairs&&!pending.length){status.textContent='Нет коротких названий с номером для уточнения.';return;}
-        if(!pending.length){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
+        if(!pending.length&&!(template&&captionGaps(list).length)){status.textContent='Нет строк вида «Предмет 1» для замены.';return;}
         report.stage='loading';report.candidates=pending.length;
         if(!checkPairs)names.hidden=false;
         status.textContent='Загрузка распознавания текста…';
@@ -3316,9 +3349,10 @@
             const mask=await sample(t);
             let name='';
             if(template){
-              if(!mask)return '';
-              const result=await read(sampleImage(mask),'7');
-              return captionName(result,profile,true)||captionName(await read(captionCrop(v,template),'7'),profile,true);
+              const text=mask?captionName(await read(sampleImage(mask),'7'),profile,true):'';
+              if(numberedCaption(text))return text;
+              const raw=captionName(await read(captionCrop(v,template),'7'),profile,true);
+              return numberedCaption(raw)?raw:text||raw;
             }else if(box){
               name=captionName(await read(captionCrop(v,box),'6'),profile,true);
             }else{
@@ -3353,7 +3387,7 @@
           recordProgress();
           refreshNumbers(list,profile);
         }
-        const cleaned=cleanFrames(list);
+        const cleaned=cleanFrames(list,!!template);
         report.merged=list.length-cleaned.length;
         if(report.merged){
           const keep=new Set(cleaned);
@@ -3362,6 +3396,40 @@
           recordProgress();
           refreshNumbers(cleaned,profile);
         }
+        if(template){
+          report.stage='gaps';report.recovered=0;
+          for(const gap of captionGaps(cleaned)){
+            // Recheck the actual frames, including half seconds skipped on
+            // the first pass. Do not invent a timestamp by interpolation.
+            if(gap.right.time-gap.left.time>120)continue;
+            let wanted=gap.first,previousMask=null,previousText='';
+            for(let t=gap.left.time+1;t<gap.right.time&&wanted<=gap.last;t+=.5){
+              status.textContent='Проверяю пропуск №'+wanted+' · '+fmt(t);
+              const mask=await sample(t,{recheck:true});
+              if(!mask)continue;
+              const text=sameCounter(mask,previousMask)?previousText:captionName(await read(sampleImage(mask),'7'),profile,true);
+              previousMask=mask;previousText=text;
+              const match=numberedCaption(text);
+              if(match?.label!==gap.label||match.number<wanted||match.number>gap.last)continue;
+              const confirm=await sample(t+.2,{recheck:true});
+              if(!confirm)continue;
+              const check=numberedCaption(captionName(await read(sampleImage(confirm),'7'),profile,true));
+              if(check?.label!==gap.label||check.number!==match.number)continue;
+              const time=Math.floor(t);
+              if(cleaned.some(c=>c.time===time)||marks[time]||notes[time]||chapterLabels.names?.[timeKey(time)])continue;
+              const at=cleaned.indexOf(gap.right);
+              if(strip.children.length===cleaned.length){
+                const row=preview(confirm).parentElement;
+                strip.insertBefore(row,strip.children[at]);
+              }
+              cleaned.splice(at,0,{time,title:text,group:''});
+              wanted=match.number+1;report.recovered++;
+              area.value=cleaned.map(c=>fmt(c.time)+' '+c.title).join('\n');
+              recordProgress();refreshNumbers(cleaned,profile);
+            }
+          }
+          report.gaps=captionGaps(cleaned).map(g=>fmt(g.left.time)+'–'+fmt(g.right.time)+' №'+g.first+(g.first===g.last?'':'–'+g.last));
+        }
         report.stage='complete';report.unresolved=cleaned.filter(unnamedFrame).map(c=>c.time);
         names.hidden=!report.unresolved.length;
         if(checkPairs){
@@ -3369,6 +3437,8 @@
           return;
         }
         status.textContent='Глав: '+cleaned.length+(report.merged?' · Убрано дублей: '+report.merged:'')+' · Распознано: '+done+' из '+pending.length+
+          (report.recovered?' · Восстановлено: '+report.recovered:'')+
+          (report.gaps?.length?' · Проверьте пропуски: '+report.gaps.join(', '):'')+
           (names.hidden?'. Проверьте названия перед сохранением.':'. Для пропусков выделите подпись ниже или впишите название вручную.');
       }catch(e){
         const timeout=controller.signal.reason==='timeout';
@@ -3382,7 +3452,7 @@
       }finally{
         try{sessionStorage.setItem('yac:lastOCR:'+key,JSON.stringify(report));}catch{}
         controller.abort();
-        try{if(alive()&&v.currentTime!==origin)await sample(origin,true);}catch{status.textContent+=' Не удалось восстановить позицию.';}
+        try{if(alive()&&v.currentTime!==origin)await sample(origin,{restore:true});}catch{status.textContent+=' Не удалось восстановить позицию.';}
         scanning=null;lastSample=null;more.disabled=discard.disabled=example.disabled=pairs.disabled=names.disabled=start.disabled=apply.disabled=reset.disabled=area.disabled=false;
         updateDraft();
         if(!storedDraft)status.textContent+=' Черновик остался только в этом окне. Скопируйте список перед закрытием.';
