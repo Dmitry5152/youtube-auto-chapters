@@ -359,6 +359,19 @@ test('frame markers require a blue background, a hash and a stable white number'
   assert.ok(!sameCounter(sample(60),sample(75)));
 });
 
+test('a stopped sample scan can restore one chapter and its cursor without saving a frame',()=>{
+  const {frameDraft}=require('./youtube-auto-chapters.user.js');
+  const data={duration:1828.241,cursor:111,template:[.2,.3,.4,.1],at:72.4,pending:true,text:'0:54 Предмет 1'};
+  const restore=patch=>frameDraft(JSON.stringify({...data,...patch}),data.duration);
+  assert.deepEqual(restore({}),data);
+  assert.equal(restore({duration:990}),null);
+  assert.equal(restore({cursor:2000}),null);
+  assert.equal(restore({template:[0,0,0,0]}),null);
+  assert.equal(restore({text:'0:54 Первый\n0:53 Второй'}),null);
+  assert.equal(restore({text:''}).cursor,111);
+  assert.equal(restore({text:'0:54 ПАКЕТ №1\n1:31 Предмет 2'}).pending,true);
+});
+
 test('edited frame chapters keep names and reject malformed or unordered timestamps', () => {
   const {frameList} = require('./youtube-auto-chapters.user.js');
   assert.deepEqual(frameList('0:02 Сундук #1\r\n\n1:00:02 Банк данных',3700), [
